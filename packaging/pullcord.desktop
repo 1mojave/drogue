@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Pullcord
+Comment=A small, fast Discord client
+Exec=pullcord
+Icon=pullcord
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupWMClass=pullcord

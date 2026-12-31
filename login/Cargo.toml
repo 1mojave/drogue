@@ -1,0 +1,17 @@
+[package]
+name = "pullcord-login"
+version = "0.1.0"
+edition = "2024"
+description = "Sign-in window for Pullcord"
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+tao = "0.38.1"
+wry = "0.58.3"
+
+[profile.release]
+lto = "thin"
+opt-level = "s"
+strip = true
