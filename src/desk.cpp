@@ -213,7 +213,7 @@ protected:
             return;
         }
         QPainter painter(this);
-        QLinearGradient blend(0, 0, width(), 0);
+        QLinearGradient blend(0, 0, 0, height());
         for (int n = 0; n < shades.size(); ++n)
             blend.setColorAt(shades.size() > 1 ? double(n) / (shades.size() - 1) : 0, shades[n]);
         painter.fillRect(rect(), blend);
