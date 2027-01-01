@@ -7,6 +7,7 @@ use eframe::egui::{
 };
 
 use super::Action;
+use super::pages::{Ask, Naming};
 use super::theme::{self, Palette};
 use crate::markdown::{self, Block, Kind, Span};
 use crate::media::{Look, Media};
@@ -445,7 +446,8 @@ impl Paint<'_> {
         for file in &message.attachments {
             self.attachment(ui, file, limit);
         }
-        for embed in &message.embeds {
+        let plain = |embed: &&Embed| matches!(embed.kind.as_str(), "gifv" | "image") || message.author.bot;
+        for embed in message.embeds.iter().filter(|embed| self.settings.previews || plain(embed)) {
             self.embed(ui, embed, message.id, limit);
         }
         for sticker in &message.sticker_items {
@@ -491,23 +493,40 @@ impl Paint<'_> {
         });
     }
 
-    pub fn author_color(&self, user: Id) -> Color32 {
-        let color = self.store.color_in(self.guild, user);
-        color.map_or(self.colors.strong, |color| theme::readable(color, self.settings.light))
+    fn name(&self, user: &User) -> String {
+        self.store.name_in(self.guild, user.id).unwrap_or_else(|| user.display().to_owned())
     }
 
-    pub fn message(&mut self, ui: &mut Ui, message: &Message, grouped: bool, tools: bool) {
+    pub fn author_color(&self, user: Id) -> Color32 {
+        let color = self.store.color_in(self.guild, user);
+        color.map_or(self.colors.strong, |color| theme::readable(color, self.settings.theme.is_light()))
+    }
+
+    pub fn message(&mut self, ui: &mut Ui, message: &Message, grouped: bool, tools: bool, selected: bool) {
         let mentioned = self.store.mentions_me(message);
         let full = ui.max_rect();
         let background = ui.painter().add(egui::Shape::Noop);
-        let gutter = if self.settings.avatars { 46.0 } else { 8.0 };
-        ui.add_space(if grouped { 1.0 } else { 7.0 });
+        let avatar = self.settings.avatar_size.clamp(16.0, 64.0);
+        let gutter = if self.settings.avatars { avatar + 10.0 } else { 4.0 };
+        let padding = self.settings.spacing.clamp(0.0, 40.0);
+        if self.settings.ignored.contains(&message.author.id) {
+            ui.horizontal(|ui| {
+                ui.add_space(gutter + 6.0);
+                ui.label(RichText::new(format!("Ignored message from {}", self.name(&message.author))).small().weak())
+                    .context_menu(|ui| self.person_menu(ui, message.author.id));
+            });
+            return;
+        }
+        if !grouped {
+            ui.painter().hline(full.x_range(), full.top(), Stroke::new(1.0, self.colors.line));
+        }
+        ui.add_space(if grouped { 1.0 } else { 5.0 + padding });
         if let Some(original) = &message.referenced_message
             && message.kind == 19
         {
             ui.horizontal(|ui| {
                 ui.add_space(gutter + 6.0);
-                let name = self.store.name_in(self.guild, original.author.id).unwrap_or_else(|| original.author.display().to_owned());
+                let name = self.name(&original.author);
                 let line = original.content.lines().next().unwrap_or_default();
                 let line = if line.is_empty() { "an attachment" } else { line };
                 ui.add(Label::new(RichText::new(format!("↱ {name}: {line}")).small().weak()).truncate());
@@ -521,31 +540,39 @@ impl Paint<'_> {
                     ui.add_space(gutter);
                 } else {
                     let color = self.colors.raised;
-                    let response = round_image(ui, self.media, &message.author.avatar_url(), 34.0, color);
+                    let response = round_image(ui, self.media, &message.author.avatar_url(), avatar, color);
                     let user = message.author.id;
                     response.context_menu(|ui| self.person_menu(ui, user));
-                    ui.add_space(gutter - 34.0);
+                    ui.add_space(gutter - avatar);
                 }
             } else {
                 ui.add_space(gutter);
             }
             ui.vertical(|ui| {
-                ui.set_max_width((ui.available_width() - 14.0).max(80.0));
+                let aside = if self.settings.every_time { 74.0 } else { 14.0 };
+                let header = ui.available_width() - 14.0;
+                ui.set_max_width((ui.available_width() - aside).max(80.0));
                 ui.spacing_mut().item_spacing = vec2(6.0, 3.0);
                 if !grouped {
                     ui.horizontal(|ui| {
-                        let name = self.store.name_in(self.guild, message.author.id);
-                        let name = name.unwrap_or_else(|| message.author.display().to_owned());
-                        let name = RichText::new(name).color(self.author_color(message.author.id)).strong();
+                        ui.set_max_width(header);
+                        if self.settings.status_in_chat {
+                            let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                            let color = theme::status(self.store.status(message.author.id), &self.colors);
+                            ui.painter().circle_filled(rect.center(), 4.0, color);
+                        }
+                        let name = RichText::new(self.name(&message.author)).color(self.author_color(message.author.id)).strong();
                         let response = ui.add(Label::new(name).sense(Sense::click()));
                         let user = message.author.id;
                         response.context_menu(|ui| self.person_menu(ui, user));
                         if message.author.bot {
                             ui.label(RichText::new("BOT").size(9.5).color(self.colors.link));
                         }
-                        let time = local(message.unix_millis());
-                        ui.label(RichText::new(when(time)).small().weak())
-                            .on_hover_text(time.format("%A, %e %B %Y %H:%M:%S").to_string());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let time = local(message.unix_millis());
+                            ui.label(RichText::new(when(time)).small().weak())
+                                .on_hover_text(time.format("%A, %e %B %Y %H:%M:%S").to_string());
+                        });
                     });
                 }
                 match message.system_text() {
@@ -557,7 +584,12 @@ impl Paint<'_> {
                 self.reactions(ui, message);
             });
         });
-        ui.add_space(1.0);
+        ui.add_space(3.0);
+        if grouped && self.settings.every_time {
+            let text = when(local(message.unix_millis()));
+            let spot = pos2(full.right() - 14.0, full.top() + 4.0);
+            ui.painter().text(spot, Align2::RIGHT_TOP, text, FontId::proportional(11.5), self.colors.weak);
+        }
         let area = Rect::from_min_max(full.min, pos2(full.right(), ui.min_rect().bottom()));
         let hovered = ui.rect_contains_pointer(area);
         let fill = match (mentioned, hovered) {
@@ -568,8 +600,21 @@ impl Paint<'_> {
         if let Some(fill) = fill {
             ui.painter().set(background, egui::Shape::rect_filled(area, CornerRadius::ZERO, fill));
         }
+        if tools && selected {
+            let edge = Rect::from_min_max(area.min, pos2(area.left() + 3.0, area.bottom()));
+            ui.painter().rect_filled(edge, CornerRadius::ZERO, self.colors.badge);
+        }
         if tools && hovered {
             self.tools(ui, message, area);
+            let (click, menu, spot) = ui.input(|input| {
+                (input.pointer.primary_clicked(), input.pointer.secondary_clicked(), input.pointer.interact_pos())
+            });
+            if click {
+                self.actions.push(Action::Select { channel: message.channel_id, message: message.id });
+            }
+            if let Some(spot) = spot.filter(|_| menu && !egui::Popup::is_any_open(ui.ctx())) {
+                self.actions.push(Action::Menu(message.clone(), spot));
+            }
         }
     }
 
@@ -606,13 +651,45 @@ impl Paint<'_> {
     }
 
     pub fn person_menu(&mut self, ui: &mut Ui, user: Id) {
-        if user != self.store.me.id && ui.button("Message").clicked() {
+        let me = user == self.store.me.id;
+        if !me && ui.button("Direct message").clicked() {
             self.actions.push(Action::Person(user));
         }
-        if let Some(person) = self.store.users.get(&user)
-            && ui.button(format!("Copy username ({})", person.username)).clicked()
-        {
-            ui.ctx().copy_text(person.username.clone());
+        if let Some(person) = self.store.users.get(&user) {
+            if ui.button(format!("Copy username ({})", person.username)).clicked() {
+                ui.ctx().copy_text(person.username.clone());
+            }
+            if ui.button("View avatar").clicked() {
+                let url = person.avatar_url().replace("size=64", "size=512");
+                self.actions.push(Action::Preview { url, width: 512, height: 512 });
+            }
         }
+        ui.separator();
+        if ui.button("Name override…").clicked() {
+            self.actions.push(Action::Name(Naming::Person(user)));
+        }
+        if !me {
+            let ignored = self.settings.ignored.contains(&user);
+            if ui.button(if ignored { "Stop ignoring messages" } else { "Ignore messages" }).clicked() {
+                self.actions.push(Action::Ignore(user));
+            }
+        }
+        match self.store.relations.get(&user) {
+            Some(1) if ui.button("Remove friend…").clicked() => self.actions.push(Action::Ask(Ask::Unfriend(user))),
+            Some(3) if ui.button("Accept friend request").clicked() => self.actions.push(Action::Accept(user)),
+            _ => {}
+        }
+        ui.menu_button("Advanced", |ui| advanced(ui, "user", user));
     }
+}
+
+pub fn created(id: Id) -> String {
+    local((id >> 22) as i64 + 1_420_070_400_000).format("%e %B %Y").to_string().trim().to_owned()
+}
+
+pub fn advanced(ui: &mut Ui, kind: &str, id: Id) {
+    if ui.button(format!("Copy {kind} ID: {id}")).clicked() {
+        ui.ctx().copy_text(id.to_string());
+    }
+    ui.label(RichText::new(format!("Created {}", created(id))).small().weak());
 }

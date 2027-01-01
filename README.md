@@ -4,25 +4,44 @@ A small, fast Discord client written in Rust, inspired by Ripcord. It draws its 
 
 ## What works
 
-- Servers, channels, direct messages, tabs and unread markers
+- Servers, channels, direct messages and unread markers
+- Tabs with their own back and forward history, restored when you start again
+- Bookmarks in folders, a Friends page and a Notifications page
 - Sending, replying, editing, deleting, reactions, mentions and file uploads
 - Images, embeds and moving GIFs, including Tenor
 - Your favourite GIFs from Discord: view, send, add and remove
 - Search, pinned messages, member list, typing indicators, notifications
-- Dark and light themes
+- Muting, ignoring people, name overrides, and going idle automatically
+- Four themes: Carbon, Stealth, Polar and Sakura
 
 Voice, video and Slack are not included.
+
+## Shortcuts
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+K or Ctrl+P | Jump to a channel or person |
+| Ctrl+T, Ctrl+W, Ctrl+Shift+T | New tab, close tab, reopen tab |
+| Ctrl+Tab, Ctrl+1 to Ctrl+9 | Move between tabs |
+| Alt+Left, Alt+Right, mouse side buttons | Back and forward in a tab |
+| Ctrl+D, Ctrl+G, Ctrl+Shift+2 | Notifications, friends, mentions |
+| Ctrl+R, Ctrl+E | Reply to or edit the selected message |
+| Ctrl+Shift+E | Emoji |
+| Ctrl+U, Ctrl+I | Users list, channel properties |
+| Alt+0 | Show or hide the sidebar |
+
+Right-click servers, channels, tabs, people and messages for more.
 
 ## Install
 
 **Debian 13**
 
-    sudo apt install ./pullcord_0.1.0_amd64.deb
+    sudo apt install ./pullcord_0.2.0_amd64.deb
 
 **Other Linux**
 
-    chmod +x Pullcord-0.1.0-x86_64.AppImage
-    ./Pullcord-0.1.0-x86_64.AppImage
+    chmod +x Pullcord-0.2.0-x86_64.AppImage
+    ./Pullcord-0.2.0-x86_64.AppImage
 
 The sign-in window needs WebKitGTK 4.1. The Debian package brings it in. With the AppImage, install it once with `sudo apt install libwebkit2gtk-4.1-0`.
 

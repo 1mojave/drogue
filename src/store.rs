@@ -61,6 +61,9 @@ pub struct Store {
     pub typing: HashMap<Id, HashMap<Id, Instant>>,
     pub rows: HashMap<Id, Vec<Row>>,
     pub presence: HashMap<Id, String>,
+    pub relations: HashMap<Id, u8>,
+    pub aliases: BTreeMap<Id, String>,
+    pub plain: bool,
 }
 
 fn guild_from(value: &Value) -> Option<Guild> {
@@ -83,9 +86,12 @@ impl Store {
             store.users.insert(user.id, user);
         }
         for relation in data["relationships"].as_array().into_iter().flatten() {
-            if let Ok(user) = serde_json::from_value::<User>(relation["user"].clone()) {
-                store.users.insert(user.id, user);
-            }
+            store.relate(relation);
+        }
+        store.see_self(&data["sessions"], &data["session_id"]);
+        let friends = data["presences"].as_array().or_else(|| data["merged_presences"]["friends"].as_array());
+        for presence in friends.into_iter().flatten() {
+            store.see(presence);
         }
         let merged = data["merged_members"].as_array();
         for (index, guild) in data["guilds"].as_array().into_iter().flatten().enumerate() {
@@ -116,6 +122,52 @@ impl Store {
         let order = &data["user_settings"]["guild_positions"];
         store.guild_order = order.as_array().into_iter().flatten().filter_map(id_of).collect();
         store
+    }
+
+    pub fn relate(&mut self, relation: &Value) -> Option<(Id, u8)> {
+        if let Ok(user) = serde_json::from_value::<User>(relation["user"].clone())
+            && user.id != 0
+        {
+            self.users.insert(user.id, user);
+        }
+        let id = id_of(&relation["id"])?;
+        let kind = relation["type"].as_u64()? as u8;
+        self.relations.insert(id, kind);
+        Some((id, kind))
+    }
+
+    pub fn see_self(&mut self, sessions: &Value, session: &Value) {
+        let sessions = || sessions.as_array().into_iter().flatten();
+        let all = sessions().find(|known| known["session_id"] == "all");
+        let own = || sessions().find(|known| known["session_id"] == *session);
+        if let Some(status) = all.or_else(own).and_then(|known| known["status"].as_str()) {
+            self.presence.insert(self.me.id, status.to_owned());
+        }
+    }
+
+    pub fn see(&mut self, presence: &Value) {
+        let user = id_of(&presence["user"]["id"]).or_else(|| id_of(&presence["user_id"]));
+        if let (Some(user), Some(status)) = (user, presence["status"].as_str()) {
+            self.presence.insert(user, status.to_owned());
+        }
+    }
+
+    pub fn status(&self, user: Id) -> &str {
+        self.presence.get(&user).map_or("offline", String::as_str)
+    }
+
+    pub fn related(&self, kinds: &[u8]) -> Vec<Id> {
+        let mut found: Vec<Id> =
+            self.relations.iter().filter(|(_, kind)| kinds.contains(kind)).map(|(id, _)| *id).collect();
+        found.sort_by_cached_key(|id| self.name_in(None, *id).unwrap_or_default().to_lowercase());
+        found
+    }
+
+    pub fn read_guild(&mut self, guild: Id) -> Vec<(Id, Id)> {
+        let inside = |channel: &&Channel| channel.guild_id == Some(guild) && channel.is_text();
+        let channels: Vec<Id> = self.channels.values().filter(inside).map(|channel| channel.id).collect();
+        let known: Vec<Id> = channels.into_iter().filter(|id| self.reads.contains_key(id)).collect();
+        known.into_iter().filter_map(|id| Some((id, self.mark_read(id)?))).collect()
     }
 
     pub fn apply_guild_setting(&mut self, setting: &Value) {
@@ -372,8 +424,11 @@ impl Store {
     }
 
     pub fn name_in(&self, guild: Option<Id>, user: Id) -> Option<String> {
-        guild
-            .and_then(|guild| self.members.get(&(guild, user))?.nick.clone())
+        let nick = || self.members.get(&(guild.filter(|_| !self.plain)?, user))?.nick.clone();
+        self.aliases
+            .get(&user)
+            .cloned()
+            .or_else(nick)
             .or_else(|| self.users.get(&user).map(|user| user.display().to_owned()))
     }
 
@@ -538,6 +593,35 @@ mod tests {
         assert_eq!(store.name_in(Some(10), 1).unwrap(), "Boss");
         assert_eq!(store.color_in(Some(10), 1), Some(255));
         assert!(store.can_send(21) && !store.can_send(24) && store.can_send(30));
+    }
+
+    #[test]
+    fn names_follow_the_choices() {
+        let mut store = ready();
+        store.plain = true;
+        assert_eq!(store.name_in(Some(10), 1).unwrap(), "me");
+        store.aliases.insert(1, "Myself".into());
+        assert_eq!(store.name_in(Some(10), 1).unwrap(), "Myself");
+    }
+
+    #[test]
+    fn a_whole_server_can_be_marked_read() {
+        let mut store = ready();
+        assert_eq!(store.read_guild(10), [(21, 500)]);
+        assert!(!store.unread(21) && store.mention_count(21) == 0);
+        assert!(store.read_guild(10).is_empty());
+    }
+
+    #[test]
+    fn friends_are_sorted_by_kind_and_name() {
+        let mut store = ready();
+        for (id, name, kind) in [("5", "zed", 1), ("6", "Amy", 1), ("7", "new", 3)] {
+            let added = store.relate(&json!({"id": id, "type": kind, "user": {"id": id, "username": name}}));
+            assert_eq!(added, Some((id.parse().unwrap(), kind)));
+        }
+        store.see(&json!({"user": {"id": "5"}, "status": "idle"}));
+        assert_eq!((store.related(&[1]), store.related(&[3, 4])), (vec![6, 5], vec![7]));
+        assert_eq!((store.status(5), store.status(6)), ("idle", "offline"));
     }
 
     #[test]

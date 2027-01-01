@@ -1,5 +1,7 @@
 use eframe::egui::{Color32, Context, CornerRadius, FontId, Stroke, TextStyle, Visuals, vec2};
 
+use crate::settings::Theme;
+
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub base: Color32,
@@ -14,44 +16,68 @@ pub struct Palette {
     pub link: Color32,
     pub alert: Color32,
     pub mention: Color32,
+    pub badge: Color32,
+    pub badge_text: Color32,
 }
 
-const DARK: Palette = Palette {
-    base: Color32::from_rgb(45, 46, 48),
-    panel: Color32::from_rgb(38, 39, 41),
-    raised: Color32::from_rgb(60, 61, 65),
-    hover: Color32::from_rgb(54, 55, 59),
-    selected: Color32::from_rgb(74, 75, 82),
-    line: Color32::from_rgb(66, 67, 71),
-    text: Color32::from_rgb(208, 209, 212),
-    strong: Color32::from_rgb(245, 245, 247),
-    weak: Color32::from_rgb(154, 156, 163),
-    link: Color32::from_rgb(110, 176, 255),
-    alert: Color32::from_rgb(237, 92, 92),
-    mention: Color32::from_rgb(66, 58, 40),
-};
-
-const LIGHT: Palette = Palette {
-    base: Color32::from_rgb(252, 252, 252),
-    panel: Color32::from_rgb(240, 240, 242),
-    raised: Color32::from_rgb(228, 228, 232),
-    hover: Color32::from_rgb(232, 232, 236),
-    selected: Color32::from_rgb(208, 212, 222),
-    line: Color32::from_rgb(214, 214, 219),
-    text: Color32::from_rgb(45, 46, 50),
-    strong: Color32::from_rgb(10, 10, 12),
-    weak: Color32::from_rgb(98, 100, 108),
-    link: Color32::from_rgb(20, 95, 190),
-    alert: Color32::from_rgb(200, 40, 40),
-    mention: Color32::from_rgb(255, 244, 214),
-};
-
-pub fn palette(light: bool) -> Palette {
-    if light { LIGHT } else { DARK }
+struct Base {
+    window: u32,
+    text: u32,
+    highlight: u32,
+    highlighted: u32,
+    base: u32,
+    alternate: u32,
 }
 
-pub fn apply(ctx: &Context, light: bool) {
-    let colors = palette(light);
+pub fn palette(theme: Theme) -> Palette {
+    let light = theme.is_light();
+    let source = match theme {
+        Theme::Carbon => {
+            Base { window: 0x3c3d40, text: 0xd0d1d4, highlight: 0xbfc7d5, highlighted: 0x2d2c27, base: 0x2e2f31, alternate: 0x29292b }
+        }
+        Theme::Stealth => {
+            Base { window: 0x1e1f20, text: 0xd4d1d0, highlight: 0xd3d2d0, highlighted: 0x2d2c27, base: 0x171819, alternate: 0x131316 }
+        }
+        Theme::Polar => {
+            Base { window: 0xdddde2, text: 0x121218, highlight: 0x5a616f, highlighted: 0xffffff, base: 0xfbfcfe, alternate: 0xeaeaee }
+        }
+        Theme::Sakura => {
+            Base { window: 0xf8edf2, text: 0x181212, highlight: 0x9c769c, highlighted: 0xffffff, base: 0xfff7fc, alternate: 0xf2eaed }
+        }
+    };
+    let (base, text, highlight) = (rgb(source.base), rgb(source.text), rgb(source.highlight));
+    let selected = base.lerp_to_gamma(if light { highlight } else { text }, if light { 0.24 } else { 0.17 });
+    let amber = Color32::from_rgb(240, 170, 40);
+    Palette {
+        base,
+        panel: rgb(source.alternate),
+        raised: rgb(source.window),
+        hover: base.lerp_to_gamma(selected, 0.5),
+        selected,
+        line: base.lerp_to_gamma(text, 0.13),
+        text,
+        strong: text.lerp_to_gamma(if light { Color32::BLACK } else { Color32::WHITE }, 0.75),
+        weak: text.lerp_to_gamma(base, 0.36),
+        link: if light { Color32::from_rgb(20, 95, 190) } else { Color32::from_rgb(110, 176, 255) },
+        alert: if light { Color32::from_rgb(200, 40, 40) } else { Color32::from_rgb(237, 92, 92) },
+        mention: base.lerp_to_gamma(amber, 0.13),
+        badge: highlight,
+        badge_text: rgb(source.highlighted),
+    }
+}
+
+pub fn status(name: &str, colors: &Palette) -> Color32 {
+    match name {
+        "online" => Color32::from_rgb(76, 175, 99),
+        "idle" => Color32::from_rgb(235, 174, 60),
+        "dnd" => colors.alert,
+        _ => colors.weak,
+    }
+}
+
+pub fn apply(ctx: &Context, theme: Theme) {
+    let light = theme.is_light();
+    let colors = palette(theme);
     let mut visuals = if light { Visuals::light() } else { Visuals::dark() };
     visuals.override_text_color = None;
     visuals.panel_fill = colors.base;
@@ -99,7 +125,7 @@ pub fn rgb(color: u32) -> Color32 {
 pub fn readable(color: u32, light: bool) -> Color32 {
     let color = rgb(color);
     let luma = 0.299 * f32::from(color.r()) + 0.587 * f32::from(color.g()) + 0.114 * f32::from(color.b());
-    if light && luma > 150.0 {
+    if light && luma > 110.0 {
         color.lerp_to_gamma(Color32::BLACK, 0.45)
     } else if !light && luma < 95.0 {
         color.lerp_to_gamma(Color32::WHITE, 0.45)

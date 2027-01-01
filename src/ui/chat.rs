@@ -15,6 +15,21 @@ use crate::store::Store;
 const GROUP_GAP: i64 = 7 * 60 * 1000;
 const LINE_HEIGHT: f32 = 24.0;
 
+pub fn editable(store: &Store, guild: Option<Id>, text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("<@") {
+        shown.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let found = tail.find('>').and_then(|end| Some((end, store.users.get(&tail[2..end].parse().ok()?)?)));
+        let (skip, name) = found.map_or((2, "<@".to_owned()), |(end, user)| (end + 1, format!("@{}", user.username)));
+        shown.push_str(&name);
+        rest = &tail[skip..];
+    }
+    shown.push_str(rest);
+    if outgoing(store, guild, &shown) == text { shown } else { text.to_owned() }
+}
+
 pub fn outgoing(store: &Store, guild: Option<Id>, text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -60,9 +75,10 @@ impl App {
         let Some(channel) = self.store.channels.get(&id) else { return };
         let (topic, guild) = (channel.topic.lines().next().unwrap_or_default().to_owned(), channel.guild_id);
         let line = Stroke::new(1.0, self.colors.line);
-        let head = Panel::top("head").frame(Frame::new().fill(self.colors.base).inner_margin(egui::Margin::symmetric(10, 5)));
+        let head = Panel::top("head").frame(Frame::new().fill(self.colors.raised).inner_margin(egui::Margin::symmetric(10, 5)));
         head.show(ui, |ui| {
             ui.horizontal(|ui| {
+                self.step_buttons(ui);
                 ui.label(RichText::new(self.store.title(id)).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let view = self.views.entry(id).or_default();
@@ -70,6 +86,9 @@ impl App {
                     let response = ui.add(edit);
                     if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) && !view.search.trim().is_empty() {
                         self.actions.push(Action::Search { channel: id, query: view.search.trim().to_owned() });
+                    }
+                    if ui.selectable_label(self.settings.members, "Users").on_hover_text("Users list (Ctrl+U)").clicked() {
+                        self.settings.members = !self.settings.members;
                     }
                     if ui.button("📌").on_hover_text("Pinned messages").clicked() {
                         self.actions.push(Action::Pins(id));
@@ -153,7 +172,7 @@ impl App {
                         }
                         let rect = Rect::from_min_size(top + vec2(0.0, offset), vec2(width, 0.0));
                         let mut child = ui.new_child(UiBuilder::new().id_salt(message.id).max_rect(rect));
-                        self.paint(guild).message(&mut child, message, grouped, true);
+                        self.paint(guild).message(&mut child, message, grouped, true, view.selected == Some(message.id));
                         child.min_rect().height() + offset
                     };
                     view.heights.insert(message.id, height);
@@ -175,6 +194,17 @@ impl App {
             });
             let hidden = output.content_size.y - output.inner_rect.height() - output.state.clamped_offset().y;
             view.bottom = hidden < 24.0;
+            view.offset = output.state.clamped_offset().y;
+            view.page = output.inner_rect.height();
+            if !self.covered() {
+                let pressed = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+                if pressed(Key::PageUp) {
+                    view.jump = Some(view.offset - view.page * 0.9);
+                }
+                if pressed(Key::PageDown) {
+                    view.jump = Some(view.offset + view.page * 0.9);
+                }
+            }
             if output.state.clamped_offset().y < 400.0 && !log.loading && !log.complete && view.jump.is_none() {
                 self.actions.push(Action::Older(id));
             }
@@ -271,9 +301,13 @@ impl App {
                 });
             }
         }
-        let send = focused && ui.input_mut(|input| input.consume_shortcut(&SEND));
-        if focused && ui.input(|input| input.key_pressed(Key::Escape)) {
+        let coding = self.settings.code_return && view.draft.matches("```").count() % 2 == 1;
+        let send = focused && !coding && ui.input_mut(|input| input.consume_shortcut(&SEND));
+        let changing = view.editing.is_some() || view.reply.is_some();
+        let free = !self.covered() && self.menu_for.is_none() && !egui::Popup::is_any_open(ui.ctx());
+        if changing && free && ui.input(|input| input.key_pressed(Key::Escape)) {
             cancel = true;
+            view.focus = true;
         }
         let recall = focused && view.draft.is_empty() && ui.input(|input| input.key_pressed(Key::ArrowUp));
         ui.horizontal(|ui| {
@@ -289,7 +323,7 @@ impl App {
                     .desired_rows(1)
                     .desired_width(width)
                     .margin(egui::Margin::symmetric(8, 5))
-                    .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
+                    .return_key(KeyboardShortcut::new(if coding { Modifiers::NONE } else { Modifiers::SHIFT }, Key::Enter))
                     .show(ui)
             });
             let mut edit = edit.inner;
@@ -331,6 +365,7 @@ impl App {
         });
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 13.0), egui::Sense::hover());
         let typing = match names.as_slice() {
+            _ if !self.settings.show_typing => String::new(),
             [] => String::new(),
             [one] => format!("{one} is typing…"),
             [one, two] => format!("{one} and {two} are typing…"),
@@ -391,6 +426,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_shows_names_again() {
+        let mut store = Store::default();
+        store.users.insert(5, User { id: 5, username: "sam.k".into(), ..User::default() });
+        assert_eq!(editable(&store, None, "hi <@5> and <@6>"), "hi @sam.k and <@6>");
+        assert_eq!(editable(&store, None, "`<@5>` <@5>"), "`<@5>` <@5>");
+        assert_eq!(editable(&store, None, "é <@ <@!5> <@>"), "é <@ <@!5> <@>");
+        assert_eq!(editable(&store, None, "x<@5>"), "x<@5>");
+    }
 
     #[test]
     fn turns_names_into_references() {

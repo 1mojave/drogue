@@ -41,6 +41,14 @@ pub enum Command {
     Search { guild: Option<Id>, channel: Id, query: String },
     Pins(Id),
     DirectMessage(Id),
+    Mentions,
+    Mute { guild: Option<Id>, channel: Option<Id>, on: bool },
+    ReadMany(Vec<(Id, Id)>),
+    LeaveGuild(Id),
+    CloseChannel(Id),
+    Accept(Id),
+    Unfriend(Id),
+    Presence { status: String, away: bool },
 }
 
 #[derive(Debug)]
@@ -251,7 +259,43 @@ impl Api {
                 let channel = serde_json::from_value(body).map_err(|_| "Couldn't open that conversation.")?;
                 out.send(Event::OpenChannel(channel));
             }
-            Command::Login(_) | Command::Logout | Command::Watch { .. } => {}
+            Command::Mentions => {
+                let body = self.get("/users/@me/mentions?limit=50&roles=true&everyone=true").await?;
+                out.send(Event::Found { title: "Mentions".into(), messages: list(&body) });
+            }
+            Command::Mute { guild, channel, on } => {
+                let place = guild.map_or_else(|| "@me".to_owned(), |id| id.to_string());
+                let body = match channel {
+                    Some(id) => json!({"channel_overrides": {id.to_string(): {"muted": on}}}),
+                    None => json!({"muted": on}),
+                };
+                self.call(Method::PATCH, &format!("/users/@me/guilds/{place}/settings"), Some(&body), &[]).await?;
+            }
+            Command::ReadMany(channels) => {
+                for group in channels.chunks(100) {
+                    let states: Vec<Value> = group
+                        .iter()
+                        .map(|(channel, message)| {
+                            json!({"channel_id": channel.to_string(), "message_id": message.to_string(), "read_state_type": 0})
+                        })
+                        .collect();
+                    self.call(Method::POST, "/read-states/ack-bulk", Some(&json!({"read_states": states})), &[]).await?;
+                }
+            }
+            Command::LeaveGuild(guild) => {
+                let body = json!({"lurking": false});
+                self.call(Method::DELETE, &format!("/users/@me/guilds/{guild}"), Some(&body), &[]).await?;
+            }
+            Command::CloseChannel(channel) => {
+                self.call(Method::DELETE, &format!("/channels/{channel}"), None, &[]).await?;
+            }
+            Command::Accept(user) => {
+                self.call(Method::PUT, &format!("/users/@me/relationships/{user}"), Some(&json!({})), &[]).await?;
+            }
+            Command::Unfriend(user) => {
+                self.call(Method::DELETE, &format!("/users/@me/relationships/{user}"), None, &[]).await?;
+            }
+            Command::Login(_) | Command::Logout | Command::Watch { .. } | Command::Presence { .. } => {}
         }
         Ok(())
     }
@@ -310,6 +354,14 @@ pub async fn serve(mut commands: UnboundedReceiver<Command>, out: Outbox) {
                     let _ = send.send(json!({"op": 14, "d": {
                         "guild_id": guild.to_string(), "typing": true, "threads": true, "activities": true,
                         "members": [], "channels": {channel.to_string(): [[0, 99]]},
+                    }}));
+                }
+            }
+            Command::Presence { status, away } => {
+                if let Some((_, send, _)) = &session {
+                    let _ = send.send(json!({"op": 3, "d": {
+                        "status": status, "activities": [], "afk": away,
+                        "since": if away { chrono::Utc::now().timestamp_millis() } else { 0 },
                     }}));
                 }
             }
