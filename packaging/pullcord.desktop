@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Pullcord
-Comment=A small, fast Discord client
+Comment=Discord client in the style of Ripcord
 Exec=pullcord
 Icon=pullcord
 Terminal=false

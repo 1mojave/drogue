@@ -1,0 +1,55 @@
+#include <QApplication>
+#include <QDir>
+#include <QLockFile>
+#include <QMessageBox>
+#include <QPixmapCache>
+
+#include "media.h"
+#include "theme.h"
+#include "window.h"
+
+int main(int count, char **words)
+{
+    QApplication app(count, words);
+    QApplication::setApplicationName("Pullcord");
+    QApplication::setApplicationVersion(PULLCORD_VERSION);
+    QApplication::setDesktopFileName("pullcord");
+    QApplication::setWindowIcon(QIcon(":/icon.png"));
+    QPixmapCache::setCacheLimit(40 << 10);
+
+    auto &prefs = Prefs::get();
+    prefs.load();
+    applyTheme(prefs.theme);
+    QDir().mkpath(Prefs::folder());
+    QLockFile lock(Prefs::folder() + "/running.lock");
+    lock.setStaleLockTime(0);
+    if (!lock.tryLock(200)) {
+        QMessageBox::information(nullptr, "Pullcord", "Pullcord is already running.");
+        return 0;
+    }
+    Media::get().setup();
+    Journal::note("Application", "Started Pullcord " PULLCORD_VERSION);
+
+    int result;
+    {
+        Client client;
+        client.reading = [](Id channel) { return std::any_of(Window::all.begin(), Window::all.end(), [channel](const Window *window) { return window->showing(channel); }); };
+        Alerts alerts(client);
+        QStringList places;
+        int chosen = 0;
+        if (prefs.restoreTabs) {
+            places = prefs.tabs;
+            chosen = prefs.tab;
+        }
+        if (prefs.accountsOnLaunch && places.isEmpty())
+            places << "accounts";
+        auto *window = new Window(client, places, chosen, true);
+        window->show();
+        client.start();
+        result = app.exec();
+        for (auto *left : QList(Window::all))
+            delete left;
+        prefs.save();
+    }
+    return result;
+}
