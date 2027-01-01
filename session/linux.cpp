@@ -54,7 +54,7 @@ gboolean work(gpointer data)
         auto *manager = webkit_web_view_get_website_data_manager(view);
         webkit_website_data_manager_clear(manager, WEBKIT_WEBSITE_DATA_ALL, 0, nullptr, forgotten, nullptr);
     } else {
-        const auto code = "window.pullcord?.(" + *job + ")";
+        const auto code = "window.drogue?.(" + *job + ")";
         webkit_web_view_evaluate_javascript(view, code.data(), gssize(code.size()), nullptr, nullptr, nullptr, nullptr, nullptr);
     }
     delete job;
@@ -108,8 +108,8 @@ int main(int count, char **words)
     auto *content = webkit_user_content_manager_new();
     auto *script = webkit_user_script_new(host::script(site).c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, nullptr, nullptr);
     webkit_user_content_manager_add_script(content, script);
-    g_signal_connect(content, "script-message-received::pullcord", G_CALLBACK(hear), nullptr);
-    webkit_user_content_manager_register_script_message_handler(content, "pullcord");
+    g_signal_connect(content, "script-message-received::drogue", G_CALLBACK(hear), nullptr);
+    webkit_user_content_manager_register_script_message_handler(content, "drogue");
 
     window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(window), "Sign in to Discord - discord.com");

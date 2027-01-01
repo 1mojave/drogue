@@ -13,12 +13,16 @@
 int main(int count, char **words)
 {
     QApplication app(count, words);
-    QApplication::setApplicationName("Pullcord");
-    QApplication::setApplicationVersion(PULLCORD_VERSION);
-    QApplication::setDesktopFileName("pullcord");
+    QApplication::setApplicationName("Drogue");
+    QApplication::setApplicationVersion(DROGUE_VERSION);
+    QApplication::setDesktopFileName("drogue");
     QApplication::setWindowIcon(QIcon(":/icon.png"));
     QPixmapCache::setCacheLimit(40 << 10);
 
+    if (!Prefs::adopt()) {
+        QMessageBox::information(nullptr, "Drogue", "Close Pullcord first, then open Drogue again. It will bring over your settings and sign-in.");
+        return 0;
+    }
     auto &prefs = Prefs::get();
     prefs.load();
     applyTheme(prefs.theme);
@@ -26,12 +30,12 @@ int main(int count, char **words)
     QLockFile lock(Prefs::folder() + "/running.lock");
     lock.setStaleLockTime(0);
     if (!lock.tryLock(200)) {
-        QMessageBox::information(nullptr, "Pullcord", "Pullcord is already running.");
+        QMessageBox::information(nullptr, "Drogue", "Drogue is already running.");
         return 0;
     }
     Media::get().setup();
     app.installEventFilter(new Glide(&app));
-    Journal::note("Application", "Started Pullcord " PULLCORD_VERSION);
+    Journal::note("Application", "Started Drogue " DROGUE_VERSION);
 
     int result;
     {

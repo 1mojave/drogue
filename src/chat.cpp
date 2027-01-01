@@ -1094,7 +1094,7 @@ void ChatView::press(const Item &item, const Key &key)
             menu->addAction(QString(choice.label).replace('&', "&&"), this, [this, message = item.message, press, choice] { client.press(message, press, {choice.value}); });
         menu->popup(viewport()->mapToGlobal(QPoint(int(key.box.left()), int(std::round(item.top) + key.box.bottom()) - verticalScrollBar()->value())));
     } else {
-        emit client.notice("Pullcord can't use this one yet. Open Discord in your browser to answer it.");
+        emit client.notice("Drogue can't use this one yet. Open Discord in your browser to answer it.");
     }
 }
 

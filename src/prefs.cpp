@@ -3,11 +3,14 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QJsonDocument>
+#include <QLockFile>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QThread>
 #include <QTimer>
 
 Prefs &Prefs::get()
@@ -18,26 +21,60 @@ Prefs &Prefs::get()
 
 QString Prefs::folder()
 {
-    const auto home = qEnvironmentVariable("PULLCORD_HOME");
+    const auto home = qEnvironmentVariable("DROGUE_HOME");
     if (!home.isEmpty())
         return home;
 #ifdef Q_OS_WIN
-    return QDir::fromNativeSeparators(qEnvironmentVariable("APPDATA")) + "/Pullcord/config";
+    return QDir::fromNativeSeparators(qEnvironmentVariable("APPDATA")) + "/Drogue/config";
 #else
-    return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/pullcord";
+    return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/drogue";
 #endif
 }
 
 QString Prefs::dataFolder()
 {
-    const auto home = qEnvironmentVariable("PULLCORD_HOME");
+    const auto home = qEnvironmentVariable("DROGUE_HOME");
     if (!home.isEmpty())
         return home;
 #ifdef Q_OS_WIN
-    return QDir::fromNativeSeparators(qEnvironmentVariable("LOCALAPPDATA")) + "/Pullcord/data";
+    return QDir::fromNativeSeparators(qEnvironmentVariable("LOCALAPPDATA")) + "/Drogue/data";
 #else
-    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/pullcord";
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/drogue";
 #endif
+}
+
+bool Prefs::adopt()
+{
+    if (!qEnvironmentVariable("DROGUE_HOME").isEmpty())
+        return true;
+    const auto earlier = [](QString path) {
+        const auto at = path.lastIndexOf("drogue", -1, Qt::CaseInsensitive);
+        return path.replace(at, 6, path[at].isUpper() ? "Pullcord" : "pullcord");
+    };
+    QList<std::pair<QString, QString>> moves;
+    for (const auto &now : {dataFolder(), folder()})
+        if (!QFileInfo::exists(now) && QFileInfo::exists(earlier(now)))
+            moves << std::pair(earlier(now), now);
+    if (moves.isEmpty())
+        return true;
+    if (QFileInfo::exists(earlier(folder()))) {
+        QLockFile lock(earlier(folder()) + "/running.lock");
+        lock.setStaleLockTime(0);
+        if (!lock.tryLock(3000))
+            return false;
+    }
+    for (const auto &[from, to] : moves) {
+        QDir().mkpath(QFileInfo(to).path());
+        bool done = false;
+        for (int n = 0; n < 20 && !done; ++n) {
+            done = QDir().rename(from, to);
+            if (!done)
+                QThread::msleep(150);
+        }
+        if (!done)
+            return false;
+    }
+    return true;
 }
 
 template <typename Visit>

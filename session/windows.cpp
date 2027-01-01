@@ -70,7 +70,7 @@ void work(const std::string &job)
     } else if (job == "forget") {
         forget();
     } else {
-        view->ExecuteScript((L"window.pullcord?.(" + wide(job) + L")").c_str(), nullptr);
+        view->ExecuteScript((L"window.drogue?.(" + wide(job) + L")").c_str(), nullptr);
     }
 }
 
@@ -174,7 +174,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     WNDCLASSW kind{};
     kind.lpfnWndProc = handle;
     kind.hInstance = instance;
-    kind.lpszClassName = L"PullcordSession";
+    kind.lpszClassName = L"DrogueSession";
     kind.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     kind.hIcon = LoadIconW(instance, L"IDI_ICON1");
     RegisterClassW(&kind);

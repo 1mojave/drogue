@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Pullcord
+Name=Drogue
 Comment=Discord client in the style of Ripcord
-Exec=pullcord
-Icon=pullcord
+Exec=drogue
+Icon=drogue
 Terminal=false
 Categories=Network;InstantMessaging;
-StartupWMClass=pullcord
+StartupWMClass=drogue

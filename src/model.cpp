@@ -325,7 +325,7 @@ static QString systemText(const QJsonObject &o)
     case 65: return "started a voice chat.";
     case 66: return "Be the first to boost this server.";
     case 67: return "accepted your friend request.";
-    default: return text.isEmpty() && o["embeds"].toArray().isEmpty() && o["components"].toArray().isEmpty() ? "sent something Pullcord doesn't know how to show." : QString();
+    default: return text.isEmpty() && o["embeds"].toArray().isEmpty() && o["components"].toArray().isEmpty() ? "sent something Drogue doesn't know how to show." : QString();
     }
 }
 

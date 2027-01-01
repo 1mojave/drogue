@@ -1,7 +1,7 @@
 (() => {
   if (window !== window.top || location.origin !== SITE) return;
   const store = window.localStorage;
-  const host = window.chrome?.webview ?? window.webkit.messageHandlers.pullcord;
+  const host = window.chrome?.webview ?? window.webkit.messageHandlers.drogue;
   const tell = (kind, value = "") => host.postMessage(kind + value);
 
   if (location.pathname !== "/robots.txt") {
@@ -14,7 +14,7 @@
         about = JSON.parse(atob(headers.get("x-super-properties")));
       } catch {}
       const { os = "", browser = "", device = "" } = about;
-      store.setItem("pullcord", JSON.stringify({ token, about: { os, browser, device } }));
+      store.setItem("drogue", JSON.stringify({ token, about: { os, browser, device } }));
       done = true;
       tell("i");
     };
@@ -45,7 +45,7 @@
     return;
   }
 
-  const saved = JSON.parse(store.getItem("pullcord") ?? "null");
+  const saved = JSON.parse(store.getItem("drogue") ?? store.getItem("pullcord") ?? "null");
   if (!saved) return tell("o");
 
   let socket;
@@ -93,7 +93,7 @@
     } catch {}
     tell("r", JSON.stringify(answer));
   };
-  window.pullcord = (job) => {
+  window.drogue = (job) => {
     if (job.connect) connect(job.connect);
     else if (job.leave) leave();
     else if (job.frame) transmit(job.frame);

@@ -736,7 +736,7 @@ void Desk::sectionMenu(bool bookmarks, const QPoint &at)
         menu->addSeparator();
         menu->addAction(icon("plus"), "Add Account", &Accounts::get(), &Accounts::add);
         menu->addAction(icon("sign-out-alt"), "Sign Out of " + escaped(Accounts::name(&client)) + "...", this, [this] {
-            if (confirm("Sign Out", "Sign out of " + Accounts::name(&client) + " and remove it from Pullcord?", "Sign Out"))
+            if (confirm("Sign Out", "Sign out of " + Accounts::name(&client) + " and remove it from Drogue?", "Sign Out"))
                 Accounts::get().remove(&client);
         });
     }

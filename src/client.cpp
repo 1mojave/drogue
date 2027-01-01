@@ -93,7 +93,7 @@ QString Client::local(const char *name, const QString &scheme)
 QString Client::explain(int status, const QJsonObject &body)
 {
     if (body.contains("captcha_key"))
-        return "Discord wants a human check that Pullcord can't show. Do this once in the official app, then try again.";
+        return "Discord wants a human check that Drogue can't show. Do this once in the official app, then try again.";
     const auto message = body["message"].toString();
     return message.isEmpty() ? QString("Discord answered with error %1.").arg(status) : "Discord said: " + message;
 }
@@ -144,9 +144,9 @@ void Client::spawn()
     });
     spawned.start();
 #ifdef Q_OS_WIN
-    const QString name = "/pullcord-login.exe";
+    const QString name = "/drogue-login.exe";
 #else
-    const QString name = "/pullcord-login";
+    const QString name = "/drogue-login";
 #endif
     helper->start(QCoreApplication::applicationDirPath() + name, {QDir::toNativeSeparators(folder)});
 }
@@ -336,7 +336,7 @@ void Client::open()
 {
     if (!session || !wanted)
         return;
-    const auto test = local("PULLCORD_GATEWAY", "ws");
+    const auto test = local("DROGUE_GATEWAY", "ws");
     const auto base = !test.isEmpty() ? test : resumeUrl.startsWith("wss://") && !sessionId.isEmpty() ? resumeUrl : "wss://gateway.discord.gg";
     greeted = live = false;
     acknowledged = true;
@@ -579,7 +579,7 @@ void Client::dispatch(const QString &name, const QJsonObject &d)
     } else if (name == "INTERACTION_FAILURE") {
         emit notice("The bot didn't answer that button.");
     } else if (name == "INTERACTION_MODAL_CREATE") {
-        emit notice("This button opens a form, which Pullcord can't show yet. Open Discord in your browser to fill it in.");
+        emit notice("This button opens a form, which Drogue can't show yet. Open Discord in your browser to fill it in.");
     } else if (name == "USER_GUILD_SETTINGS_UPDATE") {
         store.guildSetting(d);
         emit unreadChanged();

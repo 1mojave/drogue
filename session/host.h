@@ -30,7 +30,7 @@ inline bool within(std::string_view site, std::string_view page)
 
 inline std::string site()
 {
-    const char *wanted = std::getenv("PULLCORD_SITE");
+    const char *wanted = std::getenv("DROGUE_SITE");
     return wanted && isLocal(wanted) ? wanted : "https://discord.com";
 }
 

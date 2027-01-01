@@ -286,7 +286,7 @@ Window::Window(const QStringList &places, int chosen, bool first) : first(first)
 {
     all << this;
     setAttribute(Qt::WA_DeleteOnClose);
-    setWindowTitle("Pullcord");
+    setWindowTitle("Drogue");
     resize(1060, 680);
     auto *whole = new QWidget;
     auto *column = new QVBoxLayout(whole);
@@ -578,7 +578,7 @@ void Window::refresh()
     status->typing = tab.page->status();
     status->update();
     strip->update();
-    setWindowTitle(tab.page->title() + (Accounts::get().several() && !tab.page->shared() ? " - " + Accounts::name(who) : QString()) + " - Pullcord");
+    setWindowTitle(tab.page->title() + (Accounts::get().several() && !tab.page->shared() ? " - " + Accounts::name(who) : QString()) + " - Drogue");
     if (Prefs::get().tabIcons && !tab.page->symbol().isEmpty())
         setWindowIcon(icon(tab.page->symbol()));
     else
@@ -649,8 +649,8 @@ void Window::menus()
     });
     auto *help = bar->addMenu("&Help");
     help->addAction("About Qt", qApp, &QApplication::aboutQt);
-    help->addAction("About Pullcord", this, [this] {
-        QMessageBox::about(this, "About Pullcord", "<b>Pullcord " PULLCORD_VERSION "</b><p>A Discord client in the style of Ripcord.</p><p>Uses Qt, the Phantom style by Andrew Richards, Font Awesome icons and Twemoji graphics.</p><p>Not affiliated with Discord or with the makers of Ripcord.</p>");
+    help->addAction("About Drogue", this, [this] {
+        QMessageBox::about(this, "About Drogue", "<b>Drogue " DROGUE_VERSION "</b><p>A Discord client in the style of Ripcord.</p><p>Uses Qt, the Phantom style by Andrew Richards, Font Awesome icons and Twemoji graphics.</p><p>Not affiliated with Discord or with the makers of Ripcord.</p>");
     });
 #ifdef Q_OS_LINUX
     if (const auto image = qEnvironmentVariable("APPIMAGE"); !image.isEmpty())
@@ -660,15 +660,19 @@ void Window::menus()
             QDir().mkpath(share + "/icons/hicolor/256x256/apps");
             auto path = image;
             path.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`").replace('%', "%%");
-            QSaveFile entry(share + "/applications/pullcord.desktop");
-            const auto text = "[Desktop Entry]\nType=Application\nName=Pullcord\nComment=Discord client in the style of Ripcord\nExec=\"" + path + "\"\nIcon=pullcord\nTerminal=false\nCategories=Network;InstantMessaging;\nStartupWMClass=pullcord\n";
-            const bool good = QPixmap(":/icon.png").scaled(256, 256, Qt::KeepAspectRatio, Qt::SmoothTransformation).save(share + "/icons/hicolor/256x256/apps/pullcord.png")
+            QSaveFile entry(share + "/applications/drogue.desktop");
+            const auto text = "[Desktop Entry]\nType=Application\nName=Drogue\nComment=Discord client in the style of Ripcord\nExec=\"" + path + "\"\nIcon=drogue\nTerminal=false\nCategories=Network;InstantMessaging;\nStartupWMClass=drogue\n";
+            const bool good = QPixmap(":/icon.png").scaled(256, 256, Qt::KeepAspectRatio, Qt::SmoothTransformation).save(share + "/icons/hicolor/256x256/apps/drogue.png")
                 && entry.open(QIODevice::WriteOnly) && entry.write(text.toUtf8()) > 0 && entry.commit();
-            status->say(good ? "Added to your applications menu. Restart Pullcord to see its icon." : "Couldn't add Pullcord to your applications menu.");
+            if (QFile old(share + "/applications/pullcord.desktop"); good && old.open(QIODevice::ReadOnly) && old.readAll().contains("Name=Pullcord")) {
+                old.remove();
+                QFile::remove(share + "/icons/hicolor/256x256/apps/pullcord.png");
+            }
+            status->say(good ? "Added to your applications menu. Restart Drogue to see its icon." : "Couldn't add Drogue to your applications menu.");
         });
 #endif
     help->addSeparator();
-    help->addAction("Version " PULLCORD_VERSION)->setEnabled(false);
+    help->addAction("Version " DROGUE_VERSION)->setEnabled(false);
 }
 
 void Window::jumpBox()
@@ -891,7 +895,7 @@ void Alerts::setup()
     if (tray)
         return;
     tray = new QSystemTrayIcon(QIcon(":/icon.png"), this);
-    tray->setToolTip("Pullcord");
+    tray->setToolTip("Drogue");
     auto *menu = new QMenu(Window::all.value(0));
     const auto raise = [] {
         if (auto *window = Window::all.value(0)) {
@@ -902,7 +906,7 @@ void Alerts::setup()
         }
     };
     menu->addAction("Open Chat Window", this, raise);
-    menu->addAction("Quit Pullcord", this, [] {
+    menu->addAction("Quit Drogue", this, [] {
         qApp->setProperty("quitting", true);
         for (auto *window : QList(Window::all))
             window->close();

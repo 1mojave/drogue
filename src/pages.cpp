@@ -15,7 +15,7 @@
 #include "theme.h"
 
 #ifdef Q_OS_WIN
-static constexpr char helpless[] = "The sign-in window could not start.\nReinstall Pullcord and try again.";
+static constexpr char helpless[] = "The sign-in window could not start.\nReinstall Drogue and try again.";
 #else
 static constexpr char helpless[] = "The sign-in window could not start.\nInstall libwebkit2gtk-4.1-0 and try again.";
 #endif
@@ -156,7 +156,7 @@ void AccountsPage::update()
 void AccountsPage::remove()
 {
     auto *one = picked();
-    if (one && desk.confirm("Confirm Account Deletion", "Sign out of " + Accounts::name(one) + " and remove it from Pullcord?", "Sign Out"))
+    if (one && desk.confirm("Confirm Account Deletion", "Sign out of " + Accounts::name(one) + " and remove it from Drogue?", "Sign Out"))
         Accounts::get().remove(one);
 }
 

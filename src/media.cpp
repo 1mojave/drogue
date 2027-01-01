@@ -196,7 +196,7 @@ void Media::setup()
 QNetworkRequest Media::request(const QString &url)
 {
     QNetworkRequest request{QUrl(url)};
-    request.setHeader(QNetworkRequest::UserAgentHeader, "Pullcord/" PULLCORD_VERSION);
+    request.setHeader(QNetworkRequest::UserAgentHeader, "Drogue/" DROGUE_VERSION);
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::PreferCache);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setTransferTimeout(60000);
@@ -205,7 +205,7 @@ QNetworkRequest Media::request(const QString &url)
 
 bool Media::allowed(const QString &url)
 {
-    const auto test = Client::local("PULLCORD_SITE", "http");
+    const auto test = Client::local("DROGUE_SITE", "http");
     return url.startsWith("https://") || (!test.isEmpty() && url.startsWith(test + "/"));
 }
 

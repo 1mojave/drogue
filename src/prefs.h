@@ -69,6 +69,7 @@ public:
     QFont code() const;
     QFont side() const { return font(sidebarFont, sidebarSmooth); }
 
+    static bool adopt();
     static QString folder();
     static QString dataFolder();
 

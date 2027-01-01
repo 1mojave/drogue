@@ -244,10 +244,10 @@ private slots:
         QVERIFY(Media::allowed("https://cdn.discordapp.com/x.png"));
         for (const char *url : {"http://192.168.0.1/x.png", "http://127.0.0.1:80/x.png", "http://127.0.0.1:80@evil.example/x", "file:///etc/passwd"})
             QVERIFY(!Media::allowed(url));
-        qputenv("PULLCORD_SITE", "http://127.0.0.1:9100");
+        qputenv("DROGUE_SITE", "http://127.0.0.1:9100");
         QVERIFY(Media::allowed("http://127.0.0.1:9100/x.png"));
         QVERIFY(!Media::allowed("http://127.0.0.1:9100@evil.example/x.png"));
-        qunsetenv("PULLCORD_SITE");
+        qunsetenv("DROGUE_SITE");
     }
 
     void explainsErrors()
@@ -260,8 +260,8 @@ private slots:
     void onlyThisComputerCanReplaceDiscord()
     {
         const auto read = [](const char *value) {
-            qputenv("PULLCORD_TEST_URL", value);
-            return Client::local("PULLCORD_TEST_URL", "http");
+            qputenv("DROGUE_TEST_URL", value);
+            return Client::local("DROGUE_TEST_URL", "http");
         };
         QCOMPARE(read("http://127.0.0.1:9000"), QString("http://127.0.0.1:9000"));
         for (const char *bad : {"http://127.0.0.1.evil.com/", "http://127.0.0.1:x@evil.com/", "http://127.0.0.1:80@evil.com/", "ws://127.0.0.1:80", "https://evil.example"})
@@ -540,7 +540,7 @@ int main(int count, char **words)
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM"))
         qputenv("QT_QPA_PLATFORM", "offscreen");
     QTemporaryDir folder;
-    qputenv("PULLCORD_HOME", folder.path().toUtf8());
+    qputenv("DROGUE_HOME", folder.path().toUtf8());
     QApplication app(count, words);
     applyTheme("Carbon");
     Tests tests;

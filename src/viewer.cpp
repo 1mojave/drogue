@@ -208,7 +208,7 @@ void Viewer::show(int index)
 void Viewer::play(const QString &address)
 {
     if (!Media::allowed(address)) {
-        problem = "This address isn't secure, so Pullcord won't play it.";
+        problem = "This address isn't secure, so Drogue won't play it.";
         return;
     }
     player = new QMediaPlayer(this);
