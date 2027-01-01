@@ -323,15 +323,19 @@ void drawPerson(QPainter &painter, const QRectF &box, const User &user, const QC
         drawFitted(painter, box.adjusted(-more, -more, more, more), asset);
 }
 
+QPen namePen(const User &user, const QColor &color, double left, double width)
+{
+    if (!Prefs::get().nameColors || user.colors.isEmpty())
+        return color;
+    QLinearGradient blend(left, 0, left + qMax(1.0, width), 0);
+    for (int n = 0; n < user.colors.size(); ++n)
+        blend.setColorAt(user.colors.size() > 1 ? double(n) / (user.colors.size() - 1) : 0, readable(user.colors[n]));
+    return QPen(QBrush(blend), 1);
+}
+
 void drawName(QPainter &painter, const QRectF &box, const QString &text, const User &user, const QColor &color)
 {
-    painter.setPen(color);
-    if (Prefs::get().nameColors && !user.colors.isEmpty()) {
-        QLinearGradient blend(box.left(), 0, box.left() + qMin(box.width(), qMax(1.0, painter.fontMetrics().horizontalAdvance(text) * 1.0)), 0);
-        for (int n = 0; n < user.colors.size(); ++n)
-            blend.setColorAt(user.colors.size() > 1 ? double(n) / (user.colors.size() - 1) : 0, readable(user.colors[n]));
-        painter.setPen(QPen(QBrush(blend), 1));
-    }
+    painter.setPen(namePen(user, color, box.left(), qMin(box.width(), painter.fontMetrics().horizontalAdvance(text) * 1.0)));
     painter.drawText(box, Qt::AlignVCenter, painter.fontMetrics().elidedText(text, Qt::ElideRight, int(std::ceil(box.width()))));
     painter.setPen(color);
 }

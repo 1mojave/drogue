@@ -8,6 +8,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
 #include <QObject>
+#include <QPen>
 #include <QPixmap>
 #include <QVideoSink>
 #include <functional>
@@ -73,6 +74,7 @@ private:
 void drawFitted(QPainter &painter, const QRectF &box, Asset *asset);
 void drawAvatar(QPainter &painter, const QRectF &box, const QString &url, const QColor &ring, QObject *viewer, const char *update);
 void drawPerson(QPainter &painter, const QRectF &box, const User &user, const QColor &ring, QObject *viewer, const char *update);
+QPen namePen(const User &user, const QColor &color, double left, double width);
 void drawName(QPainter &painter, const QRectF &box, const QString &text, const User &user, const QColor &color);
 double tagWidth(const QPainter &painter, const User &user);
 void drawTag(QPainter &painter, double x, double middle, const User &user, QObject *viewer, const char *update);

@@ -16,7 +16,10 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QTextEdit>
+#include <QTextLayout>
 #include <QVBoxLayout>
+#include <cmath>
 
 #include "chat.h"
 #include "media.h"
@@ -39,56 +42,140 @@ static QString statusOf(const Store &store, Id user)
     return QString(status == "online" ? "Online" : status == "idle" ? "Idle" : status == "dnd" ? "Do Not Disturb" : "Offline") + (note.isEmpty() ? "" : " - " + note);
 }
 
+static QSizeF flow(QPainter *painter, const QString &text, const QFont &font, const QPointF &at, double width)
+{
+    QTextLayout layout(QString(text).replace('\n', QChar::LineSeparator), font);
+    QTextOption option;
+    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    layout.setTextOption(option);
+    layout.beginLayout();
+    QSizeF size;
+    for (auto line = layout.createLine(); line.isValid(); line = layout.createLine()) {
+        line.setLineWidth(width);
+        line.setPosition({0, size.height()});
+        size = {qMax(size.width(), line.naturalTextWidth()), size.height() + std::ceil(line.height())};
+    }
+    layout.endLayout();
+    if (painter)
+        layout.draw(painter, at);
+    return size;
+}
+
+static double glow(const QColor &color)
+{
+    const auto part = [](double value) { return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4); };
+    return 0.2126 * part(color.redF()) + 0.7152 * part(color.greenF()) + 0.0722 * part(color.blueF());
+}
+
+static double contrast(const QColor &a, const QColor &b)
+{
+    const double one = glow(a), two = glow(b);
+    return (qMax(one, two) + 0.05) / (qMin(one, two) + 0.05);
+}
+
 class CardWidget : public QWidget {
 public:
     CardWidget(Client &client, Id user, Id guild, bool large = false) : client(client), user(user), guild(guild), face(large ? 64 : 40), left(large ? 92 : 62)
     {
-        auto bold = font();
-        bold.setBold(true);
-        const QFontMetrics metrics(font()), heavy(bold);
-        const auto person = client.store.users.value(user);
-        QPixmap sheet(1, 1);
-        QPainter painter(&sheet);
-        painter.setFont(font());
-        const int wide = qMax(heavy.horizontalAdvance(client.store.name(guild, user)) + int(tagWidth(painter, person)) + 6, metrics.horizontalAdvance(tagOf(person)));
-        setMinimumSize(left + qMax(wide, qMin(260, metrics.horizontalAdvance(statusOf(client.store, user)) + 14)) + 14, large ? 92 : 74);
+        const QFontMetrics metrics(font()), strong(heavy());
+        const int name = strong.horizontalAdvance(client.store.name(guild, user)) + int(chip()) + 8;
+        const int room = large ? 254 : qBound(90, qMax(qMin(300, qMax(name, metrics.horizontalAdvance(tagOf(client.store.users.value(user))))), qMin(260, metrics.horizontalAdvance(statusOf(client.store, user)) + 16)), 300);
+        setMinimumWidth(left + room + 14);
+        setMinimumHeight(qMax(large ? 88 : 74, int(std::ceil(lay(nullptr, minimumWidth()))) + 22));
+    }
+    void setInk(const QColor &color)
+    {
+        ink = color;
+        update();
     }
 
 protected:
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
-        const auto &store = client.store;
-        const auto person = store.users.value(user);
-        const auto &l = look();
-        const double middle = height() / 2.0;
-        drawPerson(painter, QRectF((left - face) / 2.0, middle - face / 2.0, face, face), person, l.text, this, SLOT(update()));
-        auto font = painter.font();
-        const auto normal = font;
-        const double tag = tagWidth(painter, person);
-        font.setBold(true);
-        painter.setFont(font);
-        const auto name = store.name(guild, user);
-        const int color = store.color(guild, user);
-        const double used = qMin(width() - left - 8 - (tag ? tag + 6 : 0), painter.fontMetrics().horizontalAdvance(name) + 1.0);
-        drawName(painter, QRectF(left, middle - 30, used, 20), name, color ? User() : person, color ? readable(color) : l.text);
-        painter.setFont(normal);
-        drawTag(painter, left + used + 6, middle - 20, person, this, SLOT(update()));
-        painter.setPen(l.dim);
-        painter.drawText(QRectF(left, middle - 10, width() - left - 4, 20), Qt::AlignVCenter, tagOf(person));
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(statusColor(store.status(user)));
-        painter.drawEllipse(QPointF(left + 4, middle + 20), 4.5, 4.5);
-        painter.setPen(l.text);
-        const int room = width() - left - 18;
-        painter.drawText(QRectF(left + 14, middle + 10, room, 20), Qt::AlignVCenter, painter.fontMetrics().elidedText(statusOf(store, user), Qt::ElideRight, room));
+        const double top = qMin((height() - face) / 2.0, 16.0);
+        drawPerson(painter, QRectF((left - face) / 2.0, top, face, face), client.store.users.value(user), ink.isValid() ? ink : look().text, this, SLOT(update()));
+        lay(&painter, width());
     }
 
 private:
+    QFont heavy() const
+    {
+        auto bold = font();
+        bold.setBold(true);
+        return bold;
+    }
+    double chip() const
+    {
+        QPixmap sheet(1, 1);
+        QPainter painter(&sheet);
+        painter.setFont(font());
+        const double wide = tagWidth(painter, client.store.users.value(user));
+        return wide > 0 ? wide + 6 : 0;
+    }
+    double lay(QPainter *painter, double width)
+    {
+        const auto &store = client.store;
+        const auto person = store.users.value(user);
+        const auto &l = look();
+        const auto plain = ink.isValid() ? ink : l.text;
+        auto quiet = ink.isValid() ? ink : l.dim;
+        if (ink.isValid())
+            quiet.setAlphaF(0.85f);
+        const double room = width - left - 12, tag = chip();
+        const auto name = store.name(guild, user), status = statusOf(store, user);
+        const auto wide = flow(nullptr, name, heavy(), {}, room - tag);
+        const double under = wide.height() + QFontMetrics(font()).height() + 4;
+        const double tall = under + flow(nullptr, status, font(), {}, room - 14).height();
+        if (!painter)
+            return tall;
+        const double y = qMax(10.0, (height() - tall) / 2);
+        const int color = store.color(guild, user);
+        painter->setPen(ink.isValid() ? QPen(ink) : color ? QPen(readable(color)) : namePen(person, l.text, 0, wide.width()));
+        painter->save();
+        painter->translate(left, 0);
+        flow(painter, name, heavy(), {0, y}, room - tag);
+        painter->restore();
+        painter->setFont(font());
+        drawTag(*painter, left + wide.width() + 6, y + QFontMetrics(heavy()).height() / 2.0, person, this, SLOT(update()));
+        painter->setPen(quiet);
+        painter->drawText(QRectF(left, y + wide.height() + 1, room, QFontMetrics(font()).height()), Qt::AlignVCenter, painter->fontMetrics().elidedText(tagOf(person), Qt::ElideRight, int(room)));
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setPen(ink.isValid() ? QPen(ink, 1) : QPen(Qt::NoPen));
+        painter->setBrush(statusColor(store.status(user)));
+        painter->drawEllipse(QPointF(left + 4, y + under + QFontMetrics(font()).height() / 2.0), 4.5, 4.5);
+        painter->setPen(plain);
+        flow(painter, status, font(), {left + 14.0, y + under}, room - 14);
+        return tall;
+    }
     Client &client;
     Id user, guild;
     int face, left;
+    QColor ink;
+};
+
+class Words : public QTextEdit {
+public:
+    Words()
+    {
+        setReadOnly(true);
+        setFrameShape(QFrame::NoFrame);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        document()->setDocumentMargin(0);
+        viewport()->setAutoFillBackground(false);
+        setFixedWidth(332);
+    }
+    void put(const QString &text, const QColor &color)
+    {
+        setTextColor(color);
+        setPlainText(text);
+        document()->setTextWidth(332);
+        const int tall = int(std::ceil(document()->size().height()));
+        setVerticalScrollBarPolicy(tall > 420 ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+        setFixedHeight(qMin(420, tall));
+        setVisible(!text.isEmpty());
+    }
 };
 
 class ProfileDialog : public QDialog {
@@ -98,28 +185,19 @@ public:
         setAttribute(Qt::WA_DeleteOnClose);
         setWindowTitle(client.store.name(guild, user));
         auto *column = new QVBoxLayout(this);
-        column->setContentsMargins(0, 0, 0, 10);
-        column->setSpacing(4);
-        strip = new QLabel;
-        strip->setFixedHeight(26);
-        column->addWidget(strip);
-        column->addWidget(new CardWidget(client, user, guild, true));
+        column->setContentsMargins(0, 4, 0, 14);
+        column->setSpacing(0);
+        column->setSizeConstraint(QLayout::SetFixedSize);
+        card = new CardWidget(client, user, guild, true);
+        column->addWidget(card);
         auto *inside = new QVBoxLayout;
-        inside->setContentsMargins(14, 0, 14, 0);
+        inside->setContentsMargins(14, 2, 14, 0);
+        inside->setSpacing(6);
         column->addLayout(inside);
-        for (auto *label : {&pronouns, &note, &bio}) {
-            *label = new QLabel;
-            (*label)->setTextFormat(Qt::PlainText);
-            (*label)->setWordWrap(true);
-            (*label)->setTextInteractionFlags(Qt::TextSelectableByMouse);
-            inside->addWidget(*label);
+        for (auto **words : {&pronouns, &bio, &since}) {
+            *words = new Words;
+            inside->addWidget(*words);
         }
-        pronouns->setForegroundRole(QPalette::PlaceholderText);
-        auto *since = new QLabel("Account created " + QLocale().toString(QDateTime::fromMSecsSinceEpoch(millisOf(user)).date(), QLocale::LongFormat));
-        since->setEnabled(false);
-        inside->addWidget(since);
-        column->addStretch();
-        setMinimumWidth(330);
         connect(&client, &Client::profileChanged, this, [this](Id changed) {
             if (changed == this->user)
                 fill();
@@ -127,26 +205,55 @@ public:
         fill();
     }
 
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        if (shades.isEmpty()) {
+            QDialog::paintEvent(event);
+            return;
+        }
+        QPainter painter(this);
+        QLinearGradient blend(0, 0, width(), 0);
+        for (int n = 0; n < shades.size(); ++n)
+            blend.setColorAt(shades.size() > 1 ? double(n) / (shades.size() - 1) : 0, shades[n]);
+        painter.fillRect(rect(), blend);
+    }
+
 private:
     void fill()
     {
         const auto about = Prefs::get().profileDetails ? client.profile(user) : Profile();
-        const auto put = [](QLabel *label, const QString &text) {
-            label->setText(text);
-            label->setVisible(!text.isEmpty());
-        };
-        put(pronouns, about.pronouns);
-        put(note, Prefs::get().customStatus ? client.store.notes.value(user) : QString());
+        QColor ink = look().text, quiet = look().dim;
+        shades.clear();
+        for (const int color : about.colors)
+            shades << QColor::fromRgb(QRgb(color));
+        if (!shades.isEmpty()) {
+            const auto worst = [this](const QColor &color) {
+                double least = 21;
+                for (const auto &shade : std::as_const(shades))
+                    least = qMin(least, contrast(color, shade));
+                return least;
+            };
+            ink = worst(Qt::white) >= worst(Qt::black) ? Qt::white : Qt::black;
+            const QColor away = ink == QColor(Qt::white) ? Qt::black : Qt::white;
+            for (auto &shade : shades)
+                for (int n = 0; n < 40 && contrast(ink, shade) < 6; ++n)
+                    shade = mix(shade, away, 0.05);
+            quiet = ink;
+            quiet.setAlphaF(0.85f);
+            card->setInk(ink);
+        }
+        pronouns->put(about.pronouns, quiet);
         static const QRegularExpression emoji("<a?(:\\w+:)\\d+>");
-        put(bio, QString(about.bio).replace(emoji, "\\1"));
-        strip->setVisible(!about.colors.isEmpty());
-        if (!about.colors.isEmpty())
-            strip->setStyleSheet(QString("background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 %1, stop:1 %2);").arg(QColor::fromRgb(QRgb(about.colors.first())).name(), QColor::fromRgb(QRgb(about.colors.last())).name()));
-        adjustSize();
+        bio->put(QString(about.bio).replace(emoji, "\\1"), ink);
+        since->put("Account created " + QLocale().toString(QDateTime::fromMSecsSinceEpoch(millisOf(user)).date(), QLocale::LongFormat), quiet);
+        update();
     }
     Client &client;
     const Id user;
-    QLabel *strip, *pronouns, *note, *bio;
+    CardWidget *card;
+    Words *pronouns, *bio, *since;
+    QList<QColor> shades;
 };
 
 QWidgetAction *userCard(Client &client, Id user, Id guild, QObject *parent)
