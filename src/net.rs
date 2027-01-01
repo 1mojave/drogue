@@ -3,16 +3,13 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::{SinkExt, StreamExt};
-use reqwest::Method;
-use reqwest::multipart::{Form, Part};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::time::{Instant, sleep, sleep_until, timeout};
-use tokio_tungstenite::tungstenite::Message as Frame;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio::time::{Instant, sleep, sleep_until};
 
+use crate::diary;
 use crate::model::*;
+use crate::page::{Page, Said, Wire};
 use crate::proto;
 
 pub const AGENT: &str = concat!("Pullcord/", env!("CARGO_PKG_VERSION"));
@@ -25,7 +22,7 @@ pub struct Upload {
 
 #[derive(Debug)]
 pub enum Command {
-    Login(String),
+    SignIn,
     Logout,
     History { channel: Id, before: Option<Id> },
     Send { channel: Id, content: String, reply: Option<Id>, files: Vec<Upload> },
@@ -54,6 +51,9 @@ pub enum Command {
 #[derive(Debug)]
 pub enum Event {
     Status(&'static str),
+    SignedIn,
+    SignedOut,
+    Helpless,
     Rejected,
     Ready(Value),
     Dispatch(String, Value),
@@ -85,7 +85,7 @@ impl Outbox {
     }
 }
 
-fn local_override(name: &str, schemes: &[&str], fallback: &str) -> String {
+pub fn local(name: &str, schemes: &[&str]) -> Option<String> {
     let local = |value: &String| {
         schemes.iter().any(|scheme| {
             value.strip_prefix(&format!("{scheme}://127.0.0.1:")).is_some_and(|rest| {
@@ -94,17 +94,12 @@ fn local_override(name: &str, schemes: &[&str], fallback: &str) -> String {
             })
         })
     };
-    std::env::var(name)
-        .ok()
-        .filter(local)
-        .unwrap_or_else(|| fallback.to_owned())
+    std::env::var(name).ok().filter(local)
 }
 
 #[derive(Clone)]
 struct Api {
-    http: reqwest::Client,
-    base: String,
-    token: String,
+    page: Page,
 }
 
 fn explain(status: u16, body: &Value) -> String {
@@ -118,38 +113,27 @@ fn explain(status: u16, body: &Value) -> String {
 }
 
 impl Api {
-    async fn call(&self, method: Method, path: &str, body: Option<&Value>, files: &[Upload]) -> Result<Value, String> {
+    async fn call(&self, method: &str, path: &str, body: Option<&Value>, files: &[Upload]) -> Result<Value, String> {
         for _ in 0..4 {
-            let mut request = self
-                .http
-                .request(method.clone(), format!("{}{path}", self.base))
-                .header("Authorization", &self.token);
-            if !files.is_empty() {
-                let payload = body.map(Value::to_string).unwrap_or_default();
-                let mut form = Form::new().text("payload_json", payload);
-                for (index, file) in files.iter().enumerate() {
-                    let part = Part::bytes(file.bytes.clone()).file_name(file.name.clone());
-                    form = form.part(format!("files[{index}]"), part);
-                }
-                request = request.multipart(form).timeout(Duration::from_secs(600));
-            } else if let Some(body) = body {
-                request = request.json(body);
-            }
-            let response = request.send().await.map_err(|_| "Couldn't reach Discord. Check your connection.".to_owned())?;
-            let status = response.status().as_u16();
-            let body: Value = response.json().await.unwrap_or(Value::Null);
+            let Some((status, body)) = self.page.request(method, path, body, files).await else {
+                return Err("Couldn't reach Discord. Check your connection.".into());
+            };
             if status == 429 {
                 let wait = body["retry_after"].as_f64().unwrap_or(1.0).clamp(0.1, 60.0);
                 sleep(Duration::from_secs_f64(wait)).await;
                 continue;
             }
-            return if (200..300).contains(&status) { Ok(body) } else { Err(explain(status, &body)) };
+            if (200..300).contains(&status) {
+                return Ok(body);
+            }
+            diary::note(&format!("{method} {} answered {status}", diary::plain(path)));
+            return Err(explain(status, &body));
         }
         Err("Discord is asking this app to slow down. Try again in a minute.".into())
     }
 
     async fn get(&self, path: &str) -> Result<Value, String> {
-        self.call(Method::GET, path, None, &[]).await
+        self.call("GET", path, None, &[]).await
     }
 
     async fn settings(&self) -> Result<Vec<u8>, String> {
@@ -162,7 +146,7 @@ impl Api {
         for group in stale.chunks_mut(50) {
             let urls: Vec<&str> = group.iter().map(|gif| gif.src.as_str()).collect();
             let body = json!({"attachment_urls": urls});
-            let Ok(body) = self.call(Method::POST, "/attachments/refresh-urls", Some(&body), &[]).await else { return };
+            let Ok(body) = self.call("POST", "/attachments/refresh-urls", Some(&body), &[]).await else { return };
             for pair in body["refreshed_urls"].as_array().into_iter().flatten() {
                 let (Some(old), Some(new)) = (pair["original"].as_str(), pair["refreshed"].as_str()) else { continue };
                 group.iter_mut().filter(|gif| gif.src == old).for_each(|gif| gif.src = new.to_owned());
@@ -192,29 +176,29 @@ impl Api {
                     body["attachments"] = names.collect();
                 }
                 let path = format!("/channels/{channel}/messages");
-                if let Err(error) = self.call(Method::POST, &path, Some(&body), &files).await {
+                if let Err(error) = self.call("POST", &path, Some(&body), &files).await {
                     out.send(Event::SendFailed { channel, content });
                     return Err(error);
                 }
             }
             Command::Edit { channel, message, content } => {
                 let path = format!("/channels/{channel}/messages/{message}");
-                self.call(Method::PATCH, &path, Some(&json!({"content": content})), &[]).await?;
+                self.call("PATCH", &path, Some(&json!({"content": content})), &[]).await?;
             }
             Command::Delete { channel, message } => {
-                self.call(Method::DELETE, &format!("/channels/{channel}/messages/{message}"), None, &[]).await?;
+                self.call("DELETE", &format!("/channels/{channel}/messages/{message}"), None, &[]).await?;
             }
             Command::React { channel, message, emoji, add } => {
                 let emoji = escape(&emoji.route());
                 let path = format!("/channels/{channel}/messages/{message}/reactions/{emoji}/@me");
-                self.call(if add { Method::PUT } else { Method::DELETE }, &path, None, &[]).await?;
+                self.call(if add { "PUT" } else { "DELETE" }, &path, None, &[]).await?;
             }
             Command::Typing(channel) => {
-                let _ = self.call(Method::POST, &format!("/channels/{channel}/typing"), None, &[]).await;
+                let _ = self.call("POST", &format!("/channels/{channel}/typing"), None, &[]).await;
             }
             Command::Ack { channel, message } => {
                 let path = format!("/channels/{channel}/messages/{message}/ack");
-                let _ = self.call(Method::POST, &path, Some(&json!({"token": null})), &[]).await;
+                let _ = self.call("POST", &path, Some(&json!({"token": null})), &[]).await;
             }
             Command::Favorites => {
                 let mut gifs = proto::favorites(&self.settings().await?).ok_or("Couldn't read your saved GIFs.")?;
@@ -225,7 +209,7 @@ impl Api {
                 let changed = proto::with_favorite(&self.settings().await?, &gif, add)
                     .ok_or("Couldn't read your saved GIFs, so nothing was changed.")?;
                 let body = json!({"settings": STANDARD.encode(&changed)});
-                self.call(Method::PATCH, "/users/@me/settings-proto/2", Some(&body), &[]).await?;
+                self.call("PATCH", "/users/@me/settings-proto/2", Some(&body), &[]).await?;
                 let mut gifs = proto::favorites(&changed).unwrap_or_default();
                 self.refresh(&mut gifs).await;
                 out.send(Event::Favorites(gifs));
@@ -255,7 +239,7 @@ impl Api {
             }
             Command::DirectMessage(user) => {
                 let body = json!({"recipients": [user.to_string()]});
-                let body = self.call(Method::POST, "/users/@me/channels", Some(&body), &[]).await?;
+                let body = self.call("POST", "/users/@me/channels", Some(&body), &[]).await?;
                 let channel = serde_json::from_value(body).map_err(|_| "Couldn't open that conversation.")?;
                 out.send(Event::OpenChannel(channel));
             }
@@ -269,7 +253,7 @@ impl Api {
                     Some(id) => json!({"channel_overrides": {id.to_string(): {"muted": on}}}),
                     None => json!({"muted": on}),
                 };
-                self.call(Method::PATCH, &format!("/users/@me/guilds/{place}/settings"), Some(&body), &[]).await?;
+                self.call("PATCH", &format!("/users/@me/guilds/{place}/settings"), Some(&body), &[]).await?;
             }
             Command::ReadMany(channels) => {
                 for group in channels.chunks(100) {
@@ -279,23 +263,23 @@ impl Api {
                             json!({"channel_id": channel.to_string(), "message_id": message.to_string(), "read_state_type": 0})
                         })
                         .collect();
-                    self.call(Method::POST, "/read-states/ack-bulk", Some(&json!({"read_states": states})), &[]).await?;
+                    self.call("POST", "/read-states/ack-bulk", Some(&json!({"read_states": states})), &[]).await?;
                 }
             }
             Command::LeaveGuild(guild) => {
                 let body = json!({"lurking": false});
-                self.call(Method::DELETE, &format!("/users/@me/guilds/{guild}"), Some(&body), &[]).await?;
+                self.call("DELETE", &format!("/users/@me/guilds/{guild}"), Some(&body), &[]).await?;
             }
             Command::CloseChannel(channel) => {
-                self.call(Method::DELETE, &format!("/channels/{channel}"), None, &[]).await?;
+                self.call("DELETE", &format!("/channels/{channel}"), None, &[]).await?;
             }
             Command::Accept(user) => {
-                self.call(Method::PUT, &format!("/users/@me/relationships/{user}"), Some(&json!({})), &[]).await?;
+                self.call("PUT", &format!("/users/@me/relationships/{user}"), Some(&json!({})), &[]).await?;
             }
             Command::Unfriend(user) => {
-                self.call(Method::DELETE, &format!("/users/@me/relationships/{user}"), None, &[]).await?;
+                self.call("DELETE", &format!("/users/@me/relationships/{user}"), None, &[]).await?;
             }
-            Command::Login(_) | Command::Logout | Command::Watch { .. } | Command::Presence { .. } => {}
+            Command::SignIn | Command::Logout | Command::Watch { .. } | Command::Presence { .. } => {}
         }
         Ok(())
     }
@@ -329,53 +313,106 @@ pub fn client() -> reqwest::Client {
 }
 
 pub async fn serve(mut commands: UnboundedReceiver<Command>, out: Outbox) {
-    let http = client();
-    let mut session: Option<(Api, UnboundedSender<Value>, tokio::task::JoinHandle<()>)> = None;
-    while let Some(command) = commands.recv().await {
-        match command {
-            Command::Login(token) => {
-                if let Some((_, _, task)) = session.take() {
-                    task.abort();
-                }
-                let base = local_override("PULLCORD_API", &["http"], "https://discord.com/api/v9");
-                let api = Api { http: http.clone(), base, token: token.clone() };
-                let (send, receive) = unbounded_channel();
-                let task = tokio::spawn(gateway(token, receive, out.clone()));
-                session = Some((api, send, task));
-            }
-            Command::Logout => {
-                if let Some((_, _, task)) = session.take() {
-                    task.abort();
-                }
-                out.send(Event::Status("Signed out"));
-            }
-            Command::Watch { guild, channel } => {
-                if let Some((_, send, _)) = &session {
-                    let _ = send.send(json!({"op": 14, "d": {
-                        "guild_id": guild.to_string(), "typing": true, "threads": true, "activities": true,
-                        "members": [], "channels": {channel.to_string(): [[0, 99]]},
-                    }}));
+    loop {
+        let started = Instant::now();
+        let Ok((page, said)) = Page::open() else {
+            out.send(Event::Helpless);
+            while !matches!(commands.recv().await, Some(Command::SignIn)) {
+                if commands.is_closed() {
+                    return;
                 }
             }
-            Command::Presence { status, away } => {
-                if let Some((_, send, _)) = &session {
-                    let _ = send.send(json!({"op": 3, "d": {
-                        "status": status, "activities": [], "afk": away,
-                        "since": if away { chrono::Utc::now().timestamp_millis() } else { 0 },
-                    }}));
-                }
-            }
-            command => {
-                if let Some((api, _, _)) = &session {
-                    let (api, out) = (api.clone(), out.clone());
-                    tokio::spawn(async move {
-                        if let Err(error) = api.run(command, &out).await {
-                            out.send(Event::Notice(error));
-                        }
-                    });
+            continue;
+        };
+        if !attend(&mut commands, &out, &page, said).await {
+            return;
+        }
+        diary::note("The session window stopped");
+        if started.elapsed() < Duration::from_secs(5) {
+            out.send(Event::Helpless);
+            loop {
+                match commands.recv().await {
+                    Some(Command::SignIn) => break,
+                    Some(_) => {}
+                    None => return,
                 }
             }
         }
+    }
+}
+
+async fn attend(commands: &mut UnboundedReceiver<Command>, out: &Outbox, page: &Page, mut said: UnboundedReceiver<Said>) -> bool {
+    let api = Api { page: page.clone() };
+    let mut session: Option<Session> = None;
+    loop {
+        tokio::select! {
+            heard = said.recv() => match heard {
+                Some(Said::SignedIn) => {
+                    let (send, receive) = unbounded_channel();
+                    let (wire, frames) = unbounded_channel();
+                    let task = tokio::spawn(gateway(page.clone(), frames, receive, out.clone()));
+                    session = Some(Session { send, wire, task });
+                    out.send(Event::SignedIn);
+                }
+                Some(Said::SignedOut) => {
+                    session = None;
+                    out.send(Event::SignedOut);
+                }
+                Some(Said::Offline) => out.send(Event::Status("Can't reach Discord. Trying again…")),
+                Some(Said::Wire(wire)) => {
+                    if let Some(session) = &session {
+                        let _ = session.wire.send(wire);
+                    }
+                }
+                None => return true,
+            },
+            command = commands.recv() => match command {
+                Some(Command::SignIn) => page.say("show"),
+                Some(Command::Logout) => {
+                    session = None;
+                    page.say("forget");
+                }
+                Some(Command::Watch { guild, channel }) => {
+                    if let Some(session) = &session {
+                        let _ = session.send.send(json!({"op": 14, "d": {
+                            "guild_id": guild.to_string(), "typing": true, "threads": true, "activities": true,
+                            "members": [], "channels": {channel.to_string(): [[0, 99]]},
+                        }}));
+                    }
+                }
+                Some(Command::Presence { status, away }) => {
+                    if let Some(session) = &session {
+                        let _ = session.send.send(json!({"op": 3, "d": {
+                            "status": status, "activities": [], "afk": away,
+                            "since": if away { chrono::Utc::now().timestamp_millis() } else { 0 },
+                        }}));
+                    }
+                }
+                Some(command) => {
+                    if session.is_some() {
+                        let (api, out) = (api.clone(), out.clone());
+                        tokio::spawn(async move {
+                            if let Err(error) = api.run(command, &out).await {
+                                out.send(Event::Notice(error));
+                            }
+                        });
+                    }
+                }
+                None => return false,
+            },
+        }
+    }
+}
+
+struct Session {
+    send: UnboundedSender<Value>,
+    wire: UnboundedSender<Wire>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 
@@ -390,13 +427,13 @@ enum Ended {
     Rejected,
 }
 
-async fn gateway(token: String, mut outgoing: UnboundedReceiver<Value>, out: Outbox) {
+async fn gateway(page: Page, mut frames: UnboundedReceiver<Wire>, mut outgoing: UnboundedReceiver<Value>, out: Outbox) {
     let mut resume = Resume::default();
     let mut failures = 0u32;
     loop {
         out.send(Event::Status("Connecting…"));
         let started = Instant::now();
-        if let Ended::Rejected = connection(&token, &mut resume, &mut outgoing, &out).await {
+        if let Ended::Rejected = connection(&page, &mut resume, &mut frames, &mut outgoing, &out).await {
             out.send(Event::Rejected);
             return;
         }
@@ -407,20 +444,20 @@ async fn gateway(token: String, mut outgoing: UnboundedReceiver<Value>, out: Out
     }
 }
 
-async fn connection(token: &str, resume: &mut Resume, outgoing: &mut UnboundedReceiver<Value>, out: &Outbox) -> Ended {
-    let main = local_override("PULLCORD_GATEWAY", &["ws"], "wss://gateway.discord.gg");
+async fn connection(
+    page: &Page,
+    resume: &mut Resume,
+    frames: &mut UnboundedReceiver<Wire>,
+    outgoing: &mut UnboundedReceiver<Value>,
+    out: &Outbox,
+) -> Ended {
+    let main = local("PULLCORD_GATEWAY", &["ws"]).unwrap_or_else(|| "wss://gateway.discord.gg".into());
     let base = match &resume.session {
         Some((_, url)) if main.starts_with("wss") && url.starts_with("wss://") => url.clone(),
         _ => main,
     };
-    let url = format!("{}/?v=9&encoding=json", base.trim_end_matches('/'));
-    let config = WebSocketConfig::default().max_message_size(None).max_frame_size(None);
-    let connect = tokio_tungstenite::connect_async_with_config(url, Some(config), true);
-    let Ok(Ok((socket, _))) = timeout(Duration::from_secs(20), connect).await else {
-        resume.session = None;
-        return Ended::Retry;
-    };
-    let (mut sink, mut stream) = socket.split();
+    while frames.try_recv().is_ok() {}
+    page.connect(&format!("{}/?v=9&encoding=json", base.trim_end_matches('/')));
     let mut beat: Option<Duration> = None;
     let mut next = Instant::now() + Duration::from_secs(30);
     let mut acknowledged = true;
@@ -428,33 +465,33 @@ async fn connection(token: &str, resume: &mut Resume, outgoing: &mut UnboundedRe
     loop {
         tokio::select! {
             () = sleep_until(next) => {
-                let Some(every) = beat.filter(|_| acknowledged) else { return Ended::Retry };
+                let Some(every) = beat.filter(|_| acknowledged) else {
+                    if beat.is_none() {
+                        resume.session = None;
+                    }
+                    return Ended::Retry;
+                };
                 acknowledged = false;
                 next = Instant::now() + every;
-                if sink.send(Frame::text(json!({"op": 1, "d": resume.sequence}).to_string())).await.is_err() {
-                    return Ended::Retry;
-                }
+                page.transmit(json!({"op": 1, "d": resume.sequence}));
             }
-            Some(payload) = outgoing.recv(), if ready => {
-                if sink.send(Frame::text(payload.to_string())).await.is_err() {
-                    return Ended::Retry;
-                }
-            }
-            frame = stream.next() => {
-                let text = match frame {
-                    Some(Ok(Frame::Text(text))) => text,
-                    Some(Ok(Frame::Close(reason))) => {
-                        match reason.map(|reason| u16::from(reason.code)) {
-                            Some(4004) => return Ended::Rejected,
-                            Some(4007 | 4009) => *resume = Resume::default(),
+            Some(payload) = outgoing.recv(), if ready => page.transmit(payload),
+            wire = frames.recv() => {
+                let text = match wire {
+                    Some(Wire::Frame(text)) => text,
+                    Some(Wire::Closed(code)) => {
+                        diary::note(&format!("Gateway closed with {code}"));
+                        match code {
+                            4004 => return Ended::Rejected,
+                            4007 | 4009 => *resume = Resume::default(),
+                            _ if beat.is_none() => resume.session = None,
                             _ => {}
                         }
                         return Ended::Retry;
                     }
-                    Some(Ok(_)) => continue,
-                    Some(Err(_)) | None => return Ended::Retry,
+                    None => return Ended::Retry,
                 };
-                let Ok(mut packet) = serde_json::from_str::<Value>(&text) else { continue };
+                let Ok(mut packet) = serde_json::from_slice::<Value>(&text) else { continue };
                 if let Some(sequence) = packet["s"].as_u64() {
                     resume.sequence = Some(sequence);
                 }
@@ -469,6 +506,7 @@ async fn connection(token: &str, resume: &mut Resume, outgoing: &mut UnboundedRe
                         }
                         if name == "READY" || name == "RESUMED" {
                             ready = true;
+                            diary::note(&name);
                             out.send(Event::Status("Connected"));
                         }
                         out.send(if name == "READY" { Event::Ready(data) } else { Event::Dispatch(name, data) });
@@ -476,6 +514,7 @@ async fn connection(token: &str, resume: &mut Resume, outgoing: &mut UnboundedRe
                     Some(1) => next = Instant::now(),
                     Some(7) => return Ended::Retry,
                     Some(9) => {
+                        diary::note("Gateway session ended");
                         if data != Value::Bool(true) {
                             *resume = Resume::default();
                         }
@@ -485,20 +524,13 @@ async fn connection(token: &str, resume: &mut Resume, outgoing: &mut UnboundedRe
                         let every = Duration::from_millis(data["heartbeat_interval"].as_u64().unwrap_or(41_250).max(1000));
                         beat = Some(every);
                         next = Instant::now() + every / 2;
-                        let hello = match (&resume.session, resume.sequence) {
-                            (Some((session, _)), Some(sequence)) => json!({"op": 6, "d": {
-                                "token": token, "session_id": session, "seq": sequence,
-                            }}),
+                        page.transmit(match (&resume.session, resume.sequence) {
+                            (Some((session, _)), Some(sequence)) => json!({"op": 6, "d": {"session_id": session, "seq": sequence}}),
                             _ => json!({"op": 2, "d": {
-                                "token": token,
-                                "properties": {"os": std::env::consts::OS, "browser": "Pullcord", "device": "Pullcord"},
                                 "presence": {"status": "unknown", "since": 0, "activities": [], "afk": false},
                                 "compress": false,
                             }}),
-                        };
-                        if sink.send(Frame::text(hello.to_string())).await.is_err() {
-                            return Ended::Retry;
-                        }
+                        });
                     }
                     Some(11) => acknowledged = true,
                     _ => {}
@@ -529,7 +561,7 @@ mod tests {
     fn only_this_computer_can_replace_discord() {
         let read = |value: &str| {
             unsafe { std::env::set_var("PULLCORD_TEST_URL", value) };
-            local_override("PULLCORD_TEST_URL", &["http"], "safe")
+            local("PULLCORD_TEST_URL", &["http"]).unwrap_or_else(|| "safe".into())
         };
         assert_eq!(read("http://127.0.0.1:9000/x"), "http://127.0.0.1:9000/x");
         assert_eq!(read("http://127.0.0.1.evil.com/"), "safe");

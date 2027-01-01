@@ -1,8 +1,8 @@
 [package]
 name = "pullcord-login"
-version = "0.1.0"
+version = "0.2.1"
 edition = "2024"
-description = "Sign-in window for Pullcord"
+description = "Discord session window for Pullcord"
 license = "MIT"
 
 [workspace]

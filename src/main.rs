@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod diary;
 mod markdown;
 mod media;
 mod model;
 mod net;
+mod page;
 mod proto;
 mod settings;
 mod store;

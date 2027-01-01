@@ -6,7 +6,6 @@ mod sidebar;
 mod theme;
 
 use std::collections::{HashMap, HashSet};
-use std::process::{Command as Process, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -20,7 +19,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use crate::media::Media;
 use crate::model::*;
 use crate::net::{self, Command, Event, Outbox, Upload};
-use crate::settings::{self, Kept, Page, Place, Settings, Tab};
+use crate::settings::{self, Page, Place, Settings, Tab};
 use crate::store::Store;
 use message::Paint;
 use pages::{Alert, Ask, Naming};
@@ -107,9 +106,8 @@ pub struct App {
     signed: bool,
     ready: bool,
     status: &'static str,
-    token: String,
     note: String,
-    helper: Option<Receiver<Result<String, String>>>,
+    waiting: bool,
     views: HashMap<Id, View>,
     revealed: HashSet<Id>,
     favorites: Vec<FavoriteGif>,
@@ -135,6 +133,7 @@ pub struct App {
     attached: (std::sync::mpsc::Sender<(Id, Upload)>, Receiver<(Id, Upload)>),
 }
 
+const NO_WINDOW: &str = "The Discord window couldn't open. On Debian, install what it needs with: sudo apt install libwebkit2gtk-4.1-0";
 const REST_AFTER: f64 = 300.0;
 const SEND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Enter);
 const MAX_FILE: u64 = 500 << 20;
@@ -170,10 +169,9 @@ impl App {
             saved_at: Instant::now(),
             signed: false,
             ready: false,
-            status: "Signed out",
-            token: String::new(),
+            status: "Starting…",
             note: String::new(),
-            helper: None,
+            waiting: true,
             views: HashMap::new(),
             revealed: HashSet::new(),
             favorites: Vec::new(),
@@ -198,9 +196,7 @@ impl App {
             actions: Vec::new(),
             attached: channel(),
         };
-        if let Some(token) = settings::load_token() {
-            app.sign_in(token);
-        }
+        app.name_rules();
         app
     }
 
@@ -214,30 +210,11 @@ impl App {
         self.notices.push((text, Instant::now()));
     }
 
-    fn sign_in(&mut self, token: String) {
-        self.signed = true;
-        self.note.clear();
-        self.command(Command::Login(token));
-    }
-
-    fn accept_token(&mut self, token: &str) {
-        let token = token.trim().trim_matches('"').to_owned();
-        if token.len() < 20 || token.contains(char::is_whitespace) {
-            self.note = "That doesn't look like a Discord token.".into();
-            return;
-        }
-        match settings::save_token(&token) {
-            Kept::Keyring => {}
-            Kept::File => self.notice("No system keyring found. Your sign-in is saved in a file only your account can read."),
-            Kept::Nowhere => self.notice("Couldn't save your sign-in, so you'll need to sign in again next time."),
-        }
-        self.sign_in(token);
-    }
-
     fn sign_out(&mut self) {
-        settings::forget_token();
         self.command(Command::Logout);
         self.signed = false;
+        self.waiting = true;
+        self.status = "Signed out";
         self.ready = false;
         self.store = Store::default();
         self.views.clear();
@@ -252,33 +229,6 @@ impl App {
         self.ask = None;
         self.naming = None;
         self.details = None;
-    }
-
-    fn open_helper(&mut self, ctx: &Context) {
-        let (send, receive) = channel();
-        self.helper = Some(receive);
-        self.note.clear();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let run = || -> Result<String, String> {
-                let missing = "The sign-in window couldn't open. On Debian, install it with: sudo apt install libwebkit2gtk-4.1-0. Or paste a token below.";
-                let name = if cfg!(windows) { "pullcord-login.exe" } else { "pullcord-login" };
-                let path = std::env::current_exe().map_err(|_| missing)?.with_file_name(name);
-                let output = Process::new(path)
-                    .stdin(Stdio::null())
-                    .stderr(Stdio::null())
-                    .output()
-                    .map_err(|_| missing)?;
-                let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-                match (output.status.success(), token.is_empty()) {
-                    (true, false) => Ok(token),
-                    (true, true) => Err("The sign-in window was closed before you signed in.".into()),
-                    _ => Err(missing.into()),
-                }
-            };
-            let _ = send.send(run());
-            ctx.request_repaint();
-        });
     }
 
     fn covered(&self) -> bool {
@@ -449,9 +399,25 @@ impl App {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Status(status) => self.status = status,
+                Event::SignedIn => {
+                    self.signed = true;
+                    self.waiting = false;
+                    self.note.clear();
+                }
+                Event::SignedOut => {
+                    self.signed = false;
+                    self.waiting = false;
+                    self.status = "Signed out";
+                }
+                Event::Helpless => {
+                    self.signed = false;
+                    self.waiting = false;
+                    self.status = "Signed out";
+                    self.note = NO_WINDOW.into();
+                }
                 Event::Rejected => {
                     self.sign_out();
-                    self.note = "Discord didn't accept that sign-in. Please sign in again.".into();
+                    self.note = "Discord ended this sign-in. If it happens again right after you sign in, stop and check your email for a message from Discord first.".into();
                 }
                 Event::Ready(data) => {
                     self.store = Store::from_ready(&data);
@@ -498,13 +464,6 @@ impl App {
                     self.open(id, false);
                 }
                 Event::Notice(text) => self.notice(text),
-            }
-        }
-        if let Some(result) = self.helper.as_ref().and_then(|helper| helper.try_recv().ok()) {
-            self.helper = None;
-            match result {
-                Ok(token) => self.accept_token(&token),
-                Err(error) => self.note = error,
             }
         }
         while let Ok((channel, file)) = self.attached.1.try_recv() {
@@ -938,12 +897,13 @@ impl App {
             ui.label(RichText::new("Pullcord").size(34.0).strong());
             ui.label(RichText::new("A small, fast Discord client").weak());
             ui.add_space(26.0);
-            let waiting = self.helper.is_some();
-            let text = if waiting { "Waiting for you to sign in…" } else { "Sign in with Discord" };
+            let waiting = self.waiting;
+            let text = if waiting { "One moment…" } else { "Sign in with Discord" };
             let button = Button::new(RichText::new(text).size(16.0)).min_size(vec2(280.0, 40.0));
             if ui.add_enabled(!waiting, button).clicked() {
-                let ctx = ui.ctx().clone();
-                self.open_helper(&ctx);
+                self.waiting = true;
+                self.note.clear();
+                self.command(Command::SignIn);
             }
             ui.add_space(4.0);
             ui.label(RichText::new("Opens Discord's own login page. Scan its QR code with your phone, or use your password.").small().weak());
@@ -951,19 +911,6 @@ impl App {
                 ui.add_space(10.0);
                 ui.colored_label(self.colors.alert, &self.note);
             }
-            ui.add_space(24.0);
-            ui.collapsing("Use a token instead", |ui| {
-                ui.horizontal(|ui| {
-                    let edit = TextEdit::singleline(&mut self.token).password(true).hint_text("Paste your Discord token");
-                    let response = ui.add(edit.desired_width(260.0));
-                    let enter = response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-                    if ui.button("Sign in").clicked() || enter {
-                        let token = std::mem::take(&mut self.token);
-                        self.accept_token(&token);
-                    }
-                });
-                ui.label(RichText::new("A token gives full access to your account. Never share it with anyone.").small().weak());
-            });
             ui.add_space(20.0);
             let warning = "Discord doesn't approve unofficial apps and may limit accounts that use them.";
             ui.label(RichText::new(warning).small().weak());

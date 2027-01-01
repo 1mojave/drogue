@@ -26,8 +26,7 @@ Maintainer: Pullcord contributors <noreply@pullcord.invalid>
 Section: net
 Priority: optional
 Installed-Size: $(du -sk "$deb/usr" | cut -f1)
-Depends: libc6 (>= 2.35), libstdc++6, libgcc-s1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrender1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libegl1, libgl1, libfontconfig1, libdbus-1-3
-Recommends: libwebkit2gtk-4.1-0
+Depends: libc6 (>= 2.35), libstdc++6, libgcc-s1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrender1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libegl1, libgl1, libfontconfig1, libdbus-1-3, libwebkit2gtk-4.1-0
 Suggests: xdg-desktop-portal, fonts-noto-cjk
 Description: Small, fast Discord client
  Text chat, images, GIFs and favourite GIFs in a light native window.

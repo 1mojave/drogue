@@ -201,11 +201,23 @@ impl Default for Settings {
     }
 }
 
-fn folder() -> Option<PathBuf> {
+pub fn folder() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PULLCORD_HOME") {
         return Some(path.into());
     }
     Some(directories::ProjectDirs::from("", "", "Pullcord")?.config_dir().to_owned())
+}
+
+pub fn browser_folder() -> std::io::Result<PathBuf> {
+    let home = std::env::var_os("PULLCORD_HOME").map(PathBuf::from);
+    let data = || Some(directories::ProjectDirs::from("", "", "Pullcord")?.data_local_dir().to_owned());
+    let folder = home.or_else(data).ok_or(std::io::ErrorKind::NotFound)?.join("browser");
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&folder)?;
+    Ok(folder)
 }
 
 fn write_private(name: &str, content: &[u8]) -> std::io::Result<()> {
@@ -233,48 +245,6 @@ pub fn load() -> Settings {
 pub fn save(settings: &Settings) {
     if let Ok(text) = serde_json::to_vec_pretty(settings) {
         let _ = write_private("settings.json", &text);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Kept {
-    Keyring,
-    File,
-    Nowhere,
-}
-
-fn entry() -> Option<keyring::Entry> {
-    if std::env::var_os("PULLCORD_HOME").is_some() {
-        return None;
-    }
-    keyring::Entry::new("Pullcord", "discord").ok()
-}
-
-pub fn load_token() -> Option<String> {
-    let saved = entry().and_then(|entry| entry.get_password().ok());
-    let token = saved.or_else(|| fs::read_to_string(folder()?.join("session")).ok())?;
-    Some(token.trim().to_owned()).filter(|token| !token.is_empty())
-}
-
-pub fn save_token(token: &str) -> Kept {
-    if let Some(entry) = entry()
-        && entry.set_password(token).is_ok()
-        && entry.get_password().is_ok_and(|saved| saved == token)
-    {
-        if let Some(folder) = folder() {
-            let _ = fs::remove_file(folder.join("session"));
-        }
-        return Kept::Keyring;
-    }
-    if cfg!(unix) && write_private("session", token.as_bytes()).is_ok() { Kept::File } else { Kept::Nowhere }
-}
-
-pub fn forget_token() {
-    if let Some(entry) = entry() {
-        let _ = entry.delete_credential();
-    }
-    if let Some(folder) = folder() {
-        let _ = fs::remove_file(folder.join("session"));
     }
 }
 

@@ -1,6 +1,6 @@
 # Pullcord
 
-A small, fast Discord client written in Rust, inspired by Ripcord. It draws its own window, so there is no bundled browser running in the background.
+A small, fast Discord client written in Rust, inspired by Ripcord. It draws its own window. Your Discord session stays in a small hidden browser window that only loads a blank page.
 
 ## What works
 
@@ -36,14 +36,14 @@ Right-click servers, channels, tabs, people and messages for more.
 
 **Debian 13**
 
-    sudo apt install ./pullcord_0.2.0_amd64.deb
+    sudo apt install ./pullcord_0.2.1_amd64.deb
 
 **Other Linux**
 
-    chmod +x Pullcord-0.2.0-x86_64.AppImage
-    ./Pullcord-0.2.0-x86_64.AppImage
+    chmod +x Pullcord-0.2.1-x86_64.AppImage
+    ./Pullcord-0.2.1-x86_64.AppImage
 
-The sign-in window needs WebKitGTK 4.1. The Debian package brings it in. With the AppImage, install it once with `sudo apt install libwebkit2gtk-4.1-0`.
+Pullcord needs WebKitGTK 4.1. The Debian package brings it in. With the AppImage, install it once with `sudo apt install libwebkit2gtk-4.1-0`.
 
 **Windows**
 
@@ -51,7 +51,11 @@ Unzip the download and run `pullcord.exe`. Keep `pullcord-login.exe` in the same
 
 ## Signing in
 
-Press **Sign in with Discord**. Discord's own login page opens, where you can scan the QR code, use a passkey or type your password. Pullcord never sees your password. The session is kept in your system keyring, or in a file only your user can read if there is no keyring.
+Press **Sign in with Discord**. Discord's own login page opens, where you can scan the QR code, use a passkey or type your password. Pullcord never sees your password.
+
+You stay signed in inside that browser window. It hides after you sign in, and Pullcord sends its requests through it. The session is stored on your computer the way any browser stores one, in `%LOCALAPPDATA%\Pullcord` on Windows and `~/.local/share/pullcord` on Linux. Signing out clears it.
+
+If something goes wrong, `log.txt` in the settings folder lists connection errors without names, messages or IDs.
 
 Discord does not approve unofficial clients and may limit or ban accounts that use them. Use it at your own risk.
 
