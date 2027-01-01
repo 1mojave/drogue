@@ -44,13 +44,13 @@ Right-click servers, channels, tabs, people and messages for more. Drag the stri
 
 **Debian 13**
 
-    sudo apt install ./pullcord_0.4.1_amd64.deb
+    sudo apt install ./pullcord_0.4.2_amd64.deb
 
 **AppImage**, for Debian 13 and other Linux systems with glibc 2.38 or later
 
     sudo apt install libwebkit2gtk-4.1-0
-    chmod +x Pullcord-0.4.1-x86_64.AppImage
-    ./Pullcord-0.4.1-x86_64.AppImage
+    chmod +x Pullcord-0.4.2-x86_64.AppImage
+    ./Pullcord-0.4.2-x86_64.AppImage
 
 Use **Help > Add to Applications Menu** to get a menu entry and the right window icon.
 

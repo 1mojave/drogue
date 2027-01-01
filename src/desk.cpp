@@ -1,6 +1,7 @@
 #include "desk.h"
 #include "accounts.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QClipboard>
 #include <QDesktopServices>
@@ -16,6 +17,8 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScreen>
+#include <QTimer>
 #include <QTextEdit>
 #include <QTextLayout>
 #include <QVBoxLayout>
@@ -162,6 +165,7 @@ public:
         setFrameShape(QFrame::NoFrame);
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        setFocusPolicy(Qt::ClickFocus);
         document()->setDocumentMargin(0);
         viewport()->setAutoFillBackground(false);
         setFixedWidth(332);
@@ -178,14 +182,65 @@ public:
     }
 };
 
+class Option : public QAbstractButton {
+public:
+    explicit Option(QAction *action) : action(action)
+    {
+        setText(QString(action->text()).replace("&&", QChar(1)).remove('&').replace(QChar(1), "&"));
+        setEnabled(action->isEnabled());
+        setFocusPolicy(Qt::TabFocus);
+        setAttribute(Qt::WA_Hover);
+        setFixedHeight(action->isSeparator() ? 9 : qMax(26, fontMetrics().height() + 8));
+        if (action->isSeparator())
+            setEnabled(false);
+    }
+    QAction *const action;
+    QColor ink;
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        const auto color = ink.isValid() ? ink : look().text;
+        auto faint = color;
+        faint.setAlphaF(0.22f);
+        if (action->isSeparator()) {
+            painter.fillRect(QRect(14, 4, width() - 28, 1), faint);
+            return;
+        }
+        auto *menu = action->menu();
+        if (isEnabled() && (underMouse() || hasFocus() || isDown() || (menu && menu->isVisible())))
+            painter.fillRect(rect(), faint);
+        if (!isEnabled())
+            painter.setOpacity(0.5);
+        if (const auto shape = action->icon(); !shape.isNull()) {
+            auto picture = shape.pixmap(QSize(16, 16), devicePixelRatioF());
+            QPainter tint(&picture);
+            tint.setCompositionMode(QPainter::CompositionMode_SourceIn);
+            tint.fillRect(QRect(QPoint(), picture.size()), color);
+            tint.end();
+            painter.drawPixmap(QRect(14, (height() - 16) / 2, 16, 16), picture);
+        }
+        painter.setPen(color);
+        painter.drawText(QRect(40, 0, width() - 70, height()), Qt::AlignVCenter, fontMetrics().elidedText(text(), Qt::ElideRight, width() - 70));
+        if (menu) {
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(QPen(color, 1.6));
+            const QPointF middle(width() - 19, height() / 2.0);
+            painter.drawPolyline(QPolygonF({middle + QPointF(-2, -4), middle + QPointF(2, 0), middle + QPointF(-2, 4)}));
+        }
+    }
+};
+
 class ProfileDialog : public QDialog {
 public:
-    ProfileDialog(Client &client, Id user, Id guild, QWidget *parent) : QDialog(parent), client(client), user(user)
+    ProfileDialog(Client &client, Id user, Id guild, QMenu *menu, QWidget *parent) : QDialog(parent), client(client), user(user)
     {
+        menu->setParent(this, menu->windowFlags());
         setAttribute(Qt::WA_DeleteOnClose);
         setWindowTitle(client.store.name(guild, user));
         auto *column = new QVBoxLayout(this);
-        column->setContentsMargins(0, 4, 0, 14);
+        column->setContentsMargins(0, 4, 0, 8);
         column->setSpacing(0);
         column->setSizeConstraint(QLayout::SetFixedSize);
         card = new CardWidget(client, user, guild, true);
@@ -198,14 +253,47 @@ public:
             *words = new Words;
             inside->addWidget(*words);
         }
+        column->addSpacing(8);
+        auto *line = new QAction(this);
+        line->setSeparator(true);
+        add(line);
+        for (auto *action : menu->actions())
+            add(action);
+        setFocusPolicy(Qt::StrongFocus);
+        setFocus();
         connect(&client, &Client::profileChanged, this, [this](Id changed) {
             if (changed == this->user)
                 fill();
         });
         fill();
     }
+    void open(const QPoint &at)
+    {
+        adjustSize();
+        keepInside(at);
+        show();
+        raise();
+        activateWindow();
+    }
 
 protected:
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QDialog::resizeEvent(event);
+        if (isVisible())
+            keepInside(pos());
+    }
+    void changeEvent(QEvent *event) override
+    {
+        QDialog::changeEvent(event);
+        if (event->type() != QEvent::ActivationChange || isActiveWindow())
+            return;
+        QTimer::singleShot(150, this, [this] {
+            const auto *other = QApplication::activeWindow();
+            if (other && other != this && !QApplication::activePopupWidget())
+                close();
+        });
+    }
     void paintEvent(QPaintEvent *event) override
     {
         if (shades.isEmpty()) {
@@ -220,6 +308,29 @@ protected:
     }
 
 private:
+    void add(QAction *action)
+    {
+        auto *option = new Option(action);
+        options << option;
+        layout()->addWidget(option);
+        if (auto *menu = action->menu()) {
+            menu->setParent(this, menu->windowFlags());
+            connect(option, &QAbstractButton::clicked, menu, [option, menu] { menu->popup(option->mapToGlobal(QPoint(option->width() - 4, 0))); });
+            connect(menu, &QMenu::aboutToHide, option, qOverload<>(&QWidget::update));
+            connect(menu, &QMenu::triggered, this, &QWidget::close);
+        } else if (!action->isSeparator()) {
+            connect(option, &QAbstractButton::clicked, this, [this, action] {
+                close();
+                action->trigger();
+            });
+        }
+    }
+    void keepInside(QPoint at)
+    {
+        const auto *near = QApplication::screenAt(at);
+        const auto room = (near ? near : screen())->availableGeometry();
+        move(qMax(room.left(), qMin(at.x(), room.right() - width())), qMax(room.top(), qMin(at.y(), room.bottom() - height() - 30)));
+    }
     void fill()
     {
         const auto about = Prefs::get().profileDetails ? client.profile(user) : Profile();
@@ -242,6 +353,10 @@ private:
             quiet = ink;
             quiet.setAlphaF(0.85f);
             card->setInk(ink);
+            for (auto *option : std::as_const(options)) {
+                option->ink = ink;
+                option->update();
+            }
         }
         pronouns->put(about.pronouns, quiet);
         static const QRegularExpression emoji("<a?(:\\w+:)\\d+>");
@@ -253,6 +368,7 @@ private:
     const Id user;
     CardWidget *card;
     Words *pronouns, *bio, *since;
+    QList<Option *> options;
     QList<QColor> shades;
 };
 
@@ -299,7 +415,6 @@ void Desk::userMenu(Id user, Id guild, Id channel, const QPoint &at)
     auto *menu = new QMenu(window);
     const auto person = client.store.users.value(user);
     auto &p = Prefs::get();
-    menu->addAction(icon("user"), "View Profile", this, [this, user, guild] { (new ProfileDialog(client, user, guild, window))->show(); });
     menu->addAction(icon("at"), "Copy Name && Tag", this, [person] { copyText(person.tag().startsWith('@') ? person.username : person.tag()); });
     menu->addAction(icon("image"), "View Avatar", this, [this, person] { Viewer::open(window, {Picture{person.avatarUrl(64), person.avatarUrl(1024), 1024, 1024, false, person.avatarUrl(1024)}}, 0); })->setEnabled(!person.avatar.isEmpty());
     auto *more = menu->addMenu(icon("wrench"), "Advanced");
@@ -375,9 +490,12 @@ void Desk::userMenu(Id user, Id guild, Id channel, const QPoint &at)
     } else if (client.store.channels.value(channel).type == 3 && user != client.store.me.id) {
         menu->addAction("Remove from Group Chat", this, [this, channel, user] { client.call("DELETE", QString("/channels/%1/recipients/%2").arg(channel).arg(user)); });
     }
-    menu->addSeparator();
-    menu->addAction(userCard(client, user, guild, menu));
-    show(menu, at);
+    static QPointer<ProfileDialog> shown;
+    if (shown)
+        shown->close();
+    auto *over = QApplication::activeModalWidget();
+    shown = new ProfileDialog(client, user, guild, menu, over ? over : window);
+    shown->open(at);
 }
 
 static bool gifOf(const Message &message, const Picture &picture, FavoriteGif &out)
