@@ -42,6 +42,12 @@ Right-click servers, channels, tabs, people and messages for more. Drag the stri
 
     sudo apt install ./pullcord_0.3.0_amd64.deb
 
+**AppImage**, for Debian 13 and other Linux systems with glibc 2.38 or later
+
+    sudo apt install libwebkit2gtk-4.1-0
+    chmod +x Pullcord-0.3.0-x86_64.AppImage
+    ./Pullcord-0.3.0-x86_64.AppImage
+
 **Windows 10 and 11**
 
 Unzip the download and run `pullcord.exe`. Keep the other files next to it. The sign-in window needs the WebView2 runtime, which Windows 11 and up-to-date Windows 10 already have.
@@ -67,6 +73,8 @@ You need CMake, a C++20 compiler and Qt 6.4 or later with Qt Multimedia. The bui
 `cpack` makes a Debian package on Linux and a zip on Windows. On Debian, first install:
 
     sudo apt install g++ cmake ninja-build pkg-config file qt6-base-dev qt6-multimedia-dev libwebkit2gtk-4.1-dev
+
+`packaging/appimage.sh` makes the AppImage. It needs `patchelf`, `mksquashfs`, and the paths of a Qt folder and the AppImage runtime in `QT` and `APPIMAGE_RUNTIME`.
 
 Add `-DPULLCORD_TESTS=ON` and run `ctest` for the tests.
 

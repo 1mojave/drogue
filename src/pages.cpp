@@ -14,6 +14,12 @@
 #include "media.h"
 #include "theme.h"
 
+#ifdef Q_OS_WIN
+static constexpr char helpless[] = "The sign-in window could not start.\nReinstall Pullcord and try again.";
+#else
+static constexpr char helpless[] = "The sign-in window could not start.\nInstall libwebkit2gtk-4.1-0 and try again.";
+#endif
+
 QToolButton *tool(const QString &symbol, const QString &text, QWidget *bar)
 {
     auto *button = new QToolButton(bar);
@@ -170,7 +176,7 @@ void AccountsPage::paintEvent(QPaintEvent *)
     line(5, 22, open ? "chevron-down" : "chevron-right", any ? "1 account" : "0 accounts", l.dim);
     if (!any) {
         painter.setPen(l.dim);
-        painter.drawText(rect().adjusted(20, 0, -180, 0), Qt::AlignCenter, client.state == Client::Helpless ? "The sign-in window could not start.\nReinstall Pullcord and try again."
+        painter.drawText(rect().adjusted(20, 0, -180, 0), Qt::AlignCenter, client.state == Client::Helpless ? helpless
                              : client.state == Client::Unreachable                                            ? "Can't reach Discord. Trying again."
                              : client.state == Client::Starting                                               ? "Starting"
                                                                                                               : "Press Add Account to sign in to Discord.");
