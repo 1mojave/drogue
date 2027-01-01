@@ -76,10 +76,11 @@ class StatusBar : public QWidget {
     Q_OBJECT
 
 public:
-    explicit StatusBar(Client &client, QWidget *parent = nullptr);
+    explicit StatusBar(QWidget *parent = nullptr);
     void say(const QString &text);
     QString typing;
     int split = 181;
+    Client *client = nullptr;
 
 signals:
     void clicked();
@@ -89,7 +90,6 @@ protected:
     void mouseReleaseEvent(QMouseEvent *event) override;
 
 private:
-    Client &client;
     QString text;
     QTimer clear;
 };
@@ -98,10 +98,10 @@ class Window : public QMainWindow {
     Q_OBJECT
 
 public:
-    Window(Client &client, const QStringList &places, int chosen, bool first);
+    Window(const QStringList &places, int chosen, bool first);
     void open(const QString &place, bool newTab);
     void notify(const QString &title, const QString &text, const QString &place);
-    bool showing(Id channel) const;
+    bool showing(const Client *client, Id channel) const;
     QStringList places() const;
     int chosenTab() const { return strip->current; }
     static QList<Window *> all;
@@ -128,8 +128,13 @@ private:
     void applyPrefs();
     void remember();
 
-    Client &client;
-    Desk *desk;
+    Desk *deskOf(Client *client);
+    void attach(Client *client);
+    void detach(Client *client);
+    void fit();
+
+    QHash<Client *, Desk *> desks;
+    Client *who = nullptr;
     QList<Tab> tabs;
     QStringList gone;
     Sidebar *sidebar;
@@ -146,17 +151,16 @@ class Alerts : public QObject {
     Q_OBJECT
 
 public:
-    explicit Alerts(Client &client);
+    Alerts();
+    void attach(Client *client);
     void show(const QString &title, const QString &text, const QString &place);
     void setup();
 
 private:
     void active();
-    Client &client;
     QSystemTrayIcon *tray = nullptr;
     QString place;
     QTimer watch;
-    bool away = false;
     QPoint pointer;
     QElapsedTimer still;
 };

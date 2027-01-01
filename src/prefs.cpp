@@ -56,7 +56,13 @@ void Prefs::fields(Visit visit)
     visit("invert_wheel", &Prefs::invertWheel);
     visit("hide_sidebar_scrollbar", &Prefs::hideSidebarScrollbar);
     visit("drag_speed", &Prefs::dragSpeed);
-    visit("wheel_speed", &Prefs::wheelSpeed);
+    visit("scroll_speed", &Prefs::scrollSpeed);
+    visit("smooth_scroll", &Prefs::smoothScroll);
+    visit("decorations", &Prefs::decorations);
+    visit("name_colors", &Prefs::nameColors);
+    visit("server_tags", &Prefs::serverTags);
+    visit("custom_status", &Prefs::customStatus);
+    visit("profile_details", &Prefs::profileDetails);
     visit("middle_speed", &Prefs::middleSpeed);
     visit("auto_idle", &Prefs::autoIdle);
     visit("idle_minutes", &Prefs::idleMinutes);
@@ -96,8 +102,10 @@ void Prefs::fields(Visit visit)
     visit("users_list", &Prefs::users);
     visit("sidebar_width", &Prefs::sidebarWidth);
     visit("users_width", &Prefs::usersWidth);
-    visit("presence", &Prefs::presence);
-    visit("game", &Prefs::game);
+    visit("sidebar_fits", &Prefs::sidebarFits);
+    visit("users_fit", &Prefs::usersFit);
+    visit("picture_size", &Prefs::pictureSize);
+    visit("volume", &Prefs::volume);
     visit("user_avatars", &Prefs::userAvatars);
     visit("tab", &Prefs::tab);
 }
@@ -140,16 +148,32 @@ void Prefs::read(const QJsonObject &o)
     folders.clear();
     for (const QJsonValue item : o["folders"].toArray()) {
         Folder folder{item.toObject()["name"].toString(), item.toObject()["open"].toBool(true), {}};
-        for (const QJsonValue id : item.toObject()["items"].toArray())
-            folder.items << idOf(id);
+        folder.items = texts(item.toObject()["items"]);
         folders << folder;
     }
     if (!o.contains("folders"))
         folders << Folder{"Favorites", true, {}};
-    serverOrder.clear();
-    for (const QJsonValue id : o["server_order"].toArray())
-        serverOrder << idOf(id);
-    openGuilds = idSet(o["open_guilds"]);
+    accounts.clear();
+    for (const QJsonValue item : o["accounts"].toArray()) {
+        Account known{item["key"].toString(), item["name"].toString(), item["avatar"].toString(), item["presence"].toString(), item["game"].toString(), idOf(item["user"])};
+        for (const QJsonValue id : item["server_order"].toArray())
+            known.order << idOf(id);
+        static const QRegularExpression number("^\\d{0,6}$");
+        if (number.match(known.key).hasMatch())
+            accounts << known;
+    }
+    if (!o["accounts"].isArray()) {
+        Account first;
+        first.presence = o["presence"].toString();
+        first.game = o["game"].toString();
+        for (const QJsonValue id : o["server_order"].toArray())
+            first.order << idOf(id);
+        accounts << first;
+    }
+    leaving = texts(o["leaving"]);
+    openGuilds.clear();
+    for (const auto &text : texts(o["open_guilds"]))
+        openGuilds << text;
     shutCategories = idSet(o["shut_categories"]);
     ignored = idSet(o["ignored"]);
     names.clear();
@@ -164,6 +188,8 @@ void Prefs::read(const QJsonObject &o)
     geometry = QByteArray::fromBase64(o["geometry"].toString().toLatin1());
     avatarSize = qBound(16, avatarSize, 128);
     emojiSize = qBound(12, emojiSize, 128);
+    pictureSize = qBound(80, pictureSize, 1200);
+    volume = qBound(0, volume, 100);
     sidebarWidth = qBound(90, sidebarWidth, 600);
     usersWidth = qBound(90, usersWidth, 600);
 }
@@ -174,10 +200,15 @@ QJsonObject Prefs::write() const
     fields([&](const char *name, auto field) { o[QLatin1String(name)] = this->*field; });
     QJsonArray shelves;
     for (const auto &folder : folders)
-        shelves << QJsonObject{{"name", folder.name}, {"open", folder.open}, {"items", idList(folder.items)}};
+        shelves << QJsonObject{{"name", folder.name}, {"open", folder.open}, {"items", QJsonArray::fromStringList(folder.items)}};
     o["folders"] = shelves;
-    o["server_order"] = idList(serverOrder);
-    o["open_guilds"] = idList(openGuilds);
+    QJsonArray people;
+    for (const auto &known : accounts)
+        people << QJsonObject{{"key", known.key}, {"name", known.name}, {"avatar", known.avatar}, {"presence", known.presence}, {"game", known.game},
+                              {"user", QString::number(known.user)}, {"server_order", idList(known.order)}};
+    o["accounts"] = people;
+    o["leaving"] = QJsonArray::fromStringList(leaving);
+    o["open_guilds"] = QJsonArray::fromStringList(QStringList(openGuilds.begin(), openGuilds.end()));
     o["shut_categories"] = idList(shutCategories);
     o["ignored"] = idList(ignored);
     QJsonObject known;
@@ -189,6 +220,15 @@ QJsonObject Prefs::write() const
     o["recent_emoji"] = QJsonArray::fromStringList(recentEmoji);
     o["geometry"] = QString::fromLatin1(geometry.toBase64());
     return o;
+}
+
+Account &Prefs::account(const QString &key)
+{
+    for (auto &known : accounts)
+        if (known.key == key)
+            return known;
+    accounts << Account{key};
+    return accounts.last();
 }
 
 void Prefs::load()

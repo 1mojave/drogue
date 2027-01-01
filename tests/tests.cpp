@@ -372,7 +372,7 @@ private slots:
         p.spacing = 7;
         p.tabs = {"channel:18446744073709551615", "friends"};
         p.names = {{7, "Pal"}};
-        p.folders = {{"Work", false, {1, 2, ~0ull}}};
+        p.folders = {{"Work", false, {"1", "2", "2/18446744073709551615"}}};
         p.ignored = {9};
         const auto text = QJsonDocument(p.write()).toJson();
         p.read(before);
@@ -381,7 +381,7 @@ private slots:
         QCOMPARE(p.spacing, 7);
         QCOMPARE(p.tabs, QStringList({"channel:18446744073709551615", "friends"}));
         QCOMPARE(p.names.value(7), QString("Pal"));
-        QCOMPARE(p.folders.value(0).items, QList<Id>({1, 2, ~0ull}));
+        QCOMPARE(p.folders.value(0).items, QStringList({"1", "2", "2/18446744073709551615"}));
         QVERIFY(!p.folders.value(0).open && p.ignored.contains(9));
         p.read(json(R"({"extra_spacing": 3, "unknown": [1], "tabs": 5})"));
         QCOMPARE(p.spacing, 3);
@@ -474,7 +474,7 @@ private slots:
     {
         auto store = sample();
         store.addHistory(21, 0, {message(9, 21, 5)});
-        store.editMessage(json(R"({"id": "9", "channel_id": "21", "embeds": [{"type": "gifv"}]})"));
+        store.editMessage(json(R"({"id": "9", "channel_id": "21", "embeds": [{"type": "rich", "title": "New"}]})"));
         QCOMPARE(store.logs[21].messages[0].content, QString("hi"));
         QCOMPARE(store.logs[21].messages[0].embeds.size(), 1);
     }

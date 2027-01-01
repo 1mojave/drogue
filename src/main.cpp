@@ -4,6 +4,8 @@
 #include <QMessageBox>
 #include <QPixmapCache>
 
+#include "accounts.h"
+#include "glide.h"
 #include "media.h"
 #include "theme.h"
 #include "window.h"
@@ -28,27 +30,29 @@ int main(int count, char **words)
         return 0;
     }
     Media::get().setup();
+    app.installEventFilter(new Glide(&app));
     Journal::note("Application", "Started Pullcord " PULLCORD_VERSION);
 
     int result;
     {
-        Client client;
-        client.reading = [](Id channel) { return std::any_of(Window::all.begin(), Window::all.end(), [channel](const Window *window) { return window->showing(channel); }); };
-        Alerts alerts(client);
+        auto &accounts = Accounts::get();
+        accounts.start([](const Client *client, Id channel) { return std::any_of(Window::all.begin(), Window::all.end(), [&](const Window *window) { return window->showing(client, channel); }); });
+        Alerts alerts;
         QStringList places;
         int chosen = 0;
         if (prefs.restoreTabs) {
             places = prefs.tabs;
             chosen = prefs.tab;
+            places.removeIf([&](const QString &place) { return !accounts.of(place) && Accounts::bare(place) != place; });
         }
         if (prefs.accountsOnLaunch && places.isEmpty())
             places << "accounts";
-        auto *window = new Window(client, places, chosen, true);
+        auto *window = new Window(places, chosen, true);
         window->show();
-        client.start();
         result = app.exec();
         for (auto *left : QList(Window::all))
             delete left;
+        accounts.close();
         prefs.save();
     }
     return result;

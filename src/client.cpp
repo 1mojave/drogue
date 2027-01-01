@@ -18,7 +18,7 @@ static QString text(Id id)
     return QString::number(id);
 }
 
-Client::Client(QObject *parent) : QObject(parent)
+Client::Client(const QString &key, QObject *parent) : QObject(parent), key(key)
 {
     heart.setSingleShot(true);
     again.setSingleShot(true);
@@ -35,15 +35,52 @@ Client::Client(QObject *parent) : QObject(parent)
 
 Client::~Client()
 {
-    quitting = true;
+    finish();
     if (helper) {
         helper->disconnect(this);
-        helper->closeWriteChannel();
         if (!helper->waitForFinished(1500)) {
             helper->kill();
             helper->waitForFinished(1000);
         }
     }
+}
+
+void Client::finish()
+{
+    quitting = true;
+    if (helper)
+        helper->closeWriteChannel();
+}
+
+void Client::retire()
+{
+    heart.stop();
+    again.stop();
+    acks.stop();
+    session = live = known = false;
+    pending.clear();
+    say("forget");
+    finish();
+    const auto clear = [key = key] {
+        if (QDir(profile(key)).removeRecursively())
+            Prefs::get().leaving.removeAll(key);
+        Prefs::get().save();
+    };
+    if (!helper) {
+        clear();
+        return;
+    }
+    connect(helper, &QProcess::finished, this, [this, clear] {
+        helper->deleteLater();
+        helper = nullptr;
+        clear();
+    });
+    QTimer::singleShot(3000, helper, &QProcess::kill);
+}
+
+QString Client::profile(const QString &key)
+{
+    return Prefs::dataFolder() + "/browser" + (key.isEmpty() ? QString() : "-" + key);
 }
 
 QString Client::local(const char *name, const QString &scheme)
@@ -94,9 +131,9 @@ void Client::spawn()
 {
     if (helper)
         return;
-    const auto profile = Prefs::dataFolder() + "/browser";
-    QDir().mkpath(profile);
-    QFile::setPermissions(profile, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    const auto folder = profile(key);
+    QDir().mkpath(folder);
+    QFile::setPermissions(folder, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     helper = new QProcess(this);
     helper->setStandardErrorFile(QProcess::nullDevice());
     connect(helper, &QProcess::readyReadStandardOutput, this, &Client::heard);
@@ -111,7 +148,7 @@ void Client::spawn()
 #else
     const QString name = "/pullcord-login";
 #endif
-    helper->start(QCoreApplication::applicationDirPath() + name, {QDir::toNativeSeparators(profile)});
+    helper->start(QCoreApplication::applicationDirPath() + name, {QDir::toNativeSeparators(folder)});
 }
 
 void Client::stopped()
@@ -425,8 +462,8 @@ void Client::dispatch(const QString &name, const QJsonObject &d)
             if (log->loaded || log->loading)
                 open << log.key();
         store.ready(d);
-        if (!Prefs::get().serverOrder.isEmpty())
-            store.order = Prefs::get().serverOrder;
+        if (const auto &order = Prefs::get().account(key).order; !order.isEmpty())
+            store.order = order;
         known = true;
         watched = 0;
         emit ready();
@@ -539,6 +576,10 @@ void Client::dispatch(const QString &name, const QJsonObject &d)
     } else if (name == "RELATIONSHIP_REMOVE") {
         store.relations.remove(idOf(d["id"]));
         emit relationsChanged(0);
+    } else if (name == "INTERACTION_FAILURE") {
+        emit notice("The bot didn't answer that button.");
+    } else if (name == "INTERACTION_MODAL_CREATE") {
+        emit notice("This button opens a form, which Pullcord can't show yet. Open Discord in your browser to fill it in.");
     } else if (name == "USER_GUILD_SETTINGS_UPDATE") {
         store.guildSetting(d);
         emit unreadChanged();
@@ -653,6 +694,32 @@ void Client::watch(Id channel, int last)
                                              {"members", QJsonArray()}, {"channels", QJsonObject{{text(channel), ranges}}}}}});
 }
 
+Profile Client::profile(Id user)
+{
+    if (!profiles.contains(user) && session && user) {
+        profiles[user] = {};
+        call("GET", "/users/" + text(user) + "/profile?with_mutual_guilds=false&with_mutual_friends=false", {}, [this, user](const QJsonValue &body) {
+            profiles[user] = Profile::from(body.toObject());
+            emit profileChanged(user);
+        }, [this, user](const QString &) { profiles.remove(user); });
+    }
+    return profiles.value(user);
+}
+
+void Client::press(const Message &message, const Press &press, const QStringList &values)
+{
+    QJsonObject data{{"component_type", press.type}, {"custom_id", press.id}};
+    if (press.type != 2) {
+        data["type"] = press.type;
+        data["values"] = QJsonArray::fromStringList(values);
+    }
+    const Id guild = store.channels.value(message.channel).guild;
+    const Id nonce = Id(QDateTime::currentMSecsSinceEpoch() - 1420070400000) << 22;
+    call("POST", "/interactions", QJsonObject{{"type", 3}, {"nonce", text(nonce)}, {"guild_id", guild ? QJsonValue(text(guild)) : QJsonValue()},
+                                              {"channel_id", text(message.channel)}, {"message_id", text(message.id)}, {"message_flags", message.flags},
+                                              {"application_id", text(message.application ? message.application : message.author.id)}, {"session_id", sessionId}, {"data", data}});
+}
+
 void Client::mute(Id guild, Id channel, bool on)
 {
     const auto body = channel ? QJsonObject{{"channel_overrides", QJsonObject{{text(channel), QJsonObject{{"muted", on}}}}}} : QJsonObject{{"muted", on}};
@@ -679,8 +746,8 @@ void Client::presence(const QString &status, bool away)
         return;
     store.presence[store.me.id] = status;
     QJsonArray games;
-    if (!Prefs::get().game.isEmpty())
-        games << QJsonObject{{"name", Prefs::get().game}, {"type", 0}};
+    if (const auto &game = Prefs::get().account(key).game; !game.isEmpty())
+        games << QJsonObject{{"name", game}, {"type", 0}};
     transmit({{"op", 3}, {"d", QJsonObject{{"status", status}, {"activities", games}, {"afk", away},
                                             {"since", away ? QDateTime::currentMSecsSinceEpoch() : 0}}}});
     emit presenceChanged();

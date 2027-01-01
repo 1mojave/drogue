@@ -5,7 +5,7 @@
 #include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QPainter>
-#include <QPainterPath>
+#include <QRegularExpression>
 #include <QTimer>
 #include <QUrl>
 #include <QVideoFrame>
@@ -129,6 +129,49 @@ QPixmap Asset::frame()
     return still;
 }
 
+QPixmap Asset::fitted(const QSize &pixels)
+{
+    const auto now = frame();
+    if (moving() || now.isNull() || pixels.isEmpty() || (now.width() <= pixels.width() && now.height() <= pixels.height()))
+        return now;
+    const auto key = quint64(pixels.width()) << 32 | quint64(pixels.height());
+    auto found = ready.find(key);
+    if (found == ready.end()) {
+        if (ready.size() > 5)
+            ready.clear();
+        found = ready.insert(key, QPixmap::fromImage(now.toImage().scaled(pixels, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)));
+    }
+    return *found;
+}
+
+QPixmap Asset::round(int pixels)
+{
+    const auto key = quint64(1) << 63 | quint64(pixels);
+    const auto found = ready.constFind(key);
+    if (found != ready.constEnd() && !moving())
+        return *found;
+    const auto source = frame();
+    if (source.isNull() || pixels < 1)
+        return source;
+    const int side = qMin(source.width(), source.height());
+    auto image = source.toImage().copy((source.width() - side) / 2, (source.height() - side) / 2, side, side);
+    image = image.scaled(pixels, pixels, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    QPixmap out(pixels, pixels);
+    out.fill(Qt::transparent);
+    QPainter painter(&out);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QBrush(image));
+    painter.drawEllipse(QRectF(0, 0, pixels, pixels));
+    painter.end();
+    if (!moving()) {
+        if (ready.size() > 5)
+            ready.clear();
+        ready.insert(key, out);
+    }
+    return out;
+}
+
 Media::Media()
 {
     auto *cache = new QNetworkDiskCache(this);
@@ -150,7 +193,7 @@ void Media::setup()
         QNetworkProxy::setApplicationProxy(QNetworkProxy(p.proxyType == 1 ? QNetworkProxy::Socks5Proxy : QNetworkProxy::HttpProxy, p.proxyHost, quint16(p.proxyPort), p.proxyUser, p.proxyPassword));
 }
 
-static QNetworkRequest requestFor(const QString &url)
+QNetworkRequest Media::request(const QString &url)
 {
     QNetworkRequest request{QUrl(url)};
     request.setHeader(QNetworkRequest::UserAgentHeader, "Pullcord/" PULLCORD_VERSION);
@@ -201,7 +244,7 @@ void Media::next()
     while (running < 8 && !queue.isEmpty()) {
         auto *asset = queue.takeFirst();
         ++running;
-        auto *reply = net.get(requestFor(asset->url));
+        auto *reply = net.get(request(asset->url));
         connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 got, qint64) {
             if (got > Largest)
                 reply->abort();
@@ -224,27 +267,115 @@ void Media::fetch(const QString &url, QObject *owner, std::function<void(const Q
 {
     if (!allowed(url))
         return;
-    auto *reply = net.get(requestFor(url));
+    auto *reply = net.get(request(url));
     connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
     connect(reply, &QNetworkReply::finished, owner, [reply, done] {
         done(reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray());
     });
 }
 
+static QRectF snapped(const QPainter &painter, const QRectF &box, double ratio)
+{
+    const auto shift = QPointF(painter.worldTransform().dx(), painter.worldTransform().dy());
+    const auto at = [ratio](double value) { return std::round(value * ratio) / ratio; };
+    const auto corner = box.topLeft() + shift;
+    return {QPointF(at(corner.x()), at(corner.y())) - shift, QSizeF(qMax(1.0, std::round(box.width() * ratio)) / ratio, qMax(1.0, std::round(box.height() * ratio)) / ratio)};
+}
+
+void drawFitted(QPainter &painter, const QRectF &box, Asset *asset)
+{
+    const double ratio = painter.device()->devicePixelRatioF();
+    const auto place = snapped(painter, box, ratio);
+    painter.save();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.drawPixmap(place, asset->fitted(QSize(qRound(place.width() * ratio), qRound(place.height() * ratio))), QRectF());
+    painter.restore();
+}
+
 void drawAvatar(QPainter &painter, const QRectF &box, const QString &url, const QColor &ring, QObject *viewer, const char *update)
 {
-    auto *asset = url.isEmpty() || Prefs::get().lowData ? nullptr : Media::get().load(url);
+    const double ratio = painter.device()->devicePixelRatioF();
+    const auto place = snapped(painter, box, ratio);
+    const int pixels = qRound(place.width() * ratio);
+    static const QRegularExpression size("size=\\d+$");
+    const auto sized = QString(url).replace(size, QString("size=%1").arg(pixels <= 32 ? 64 : pixels <= 64 ? 128 : 256));
+    auto *asset = url.isEmpty() || Prefs::get().lowData ? nullptr : Media::get().load(sized);
     if (asset && viewer)
         QObject::connect(asset, SIGNAL(changed()), viewer, update, Qt::UniqueConnection);
     if (!asset || asset->state != Asset::Ready) {
         drawRing(painter, box, ring);
         return;
     }
+    painter.drawPixmap(place, asset->round(pixels), QRectF());
+}
+
+void drawPerson(QPainter &painter, const QRectF &box, const User &user, const QColor &ring, QObject *viewer, const char *update)
+{
+    drawAvatar(painter, box, user.avatarUrl(), ring, viewer, update);
+    const auto &p = Prefs::get();
+    if (user.decoration.isEmpty() || !p.decorations || p.lowData || !p.images)
+        return;
+    auto *asset = Media::get().load(QString("https://cdn.discordapp.com/avatar-decoration-presets/%1.png?size=%2&passthrough=false").arg(user.decoration).arg(box.width() > 50 ? 256 : 128));
+    if (viewer)
+        QObject::connect(asset, SIGNAL(changed()), viewer, update, Qt::UniqueConnection);
+    const double more = box.width() * 0.1;
+    if (asset->state == Asset::Ready && !asset->size().isEmpty())
+        drawFitted(painter, box.adjusted(-more, -more, more, more), asset);
+}
+
+void drawName(QPainter &painter, const QRectF &box, const QString &text, const User &user, const QColor &color)
+{
+    painter.setPen(color);
+    if (Prefs::get().nameColors && !user.colors.isEmpty()) {
+        QLinearGradient blend(box.left(), 0, box.left() + qMin(box.width(), qMax(1.0, painter.fontMetrics().horizontalAdvance(text) * 1.0)), 0);
+        for (int n = 0; n < user.colors.size(); ++n)
+            blend.setColorAt(user.colors.size() > 1 ? double(n) / (user.colors.size() - 1) : 0, readable(user.colors[n]));
+        painter.setPen(QPen(QBrush(blend), 1));
+    }
+    painter.drawText(box, Qt::AlignVCenter, painter.fontMetrics().elidedText(text, Qt::ElideRight, int(std::ceil(box.width()))));
+    painter.setPen(color);
+}
+
+static QFont tagFont(const QPainter &painter)
+{
+    auto font = painter.font();
+    font.setBold(true);
+    font.setPointSizeF(font.pointSizeF() > 0 ? font.pointSizeF() * 0.8 : 7);
+    return font;
+}
+
+double tagWidth(const QPainter &painter, const User &user)
+{
+    if (!Prefs::get().serverTags || user.guildTag.isEmpty())
+        return 0;
+    return std::ceil(QFontMetricsF(tagFont(painter)).horizontalAdvance(user.guildTag)) + (user.badge.isEmpty() ? 8 : 21);
+}
+
+void drawTag(QPainter &painter, double x, double middle, const User &user, QObject *viewer, const char *update)
+{
+    const double width = tagWidth(painter, user);
+    if (width <= 0)
+        return;
+    const auto &l = look();
     painter.save();
-    painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
-    QPainterPath circle;
-    circle.addEllipse(box);
-    painter.setClipPath(circle);
-    painter.drawPixmap(box, asset->frame(), QRectF());
+    painter.setFont(tagFont(painter));
+    painter.setRenderHint(QPainter::Antialiasing);
+    const QRectF box(x, std::round(middle - 7), width, 15);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(l.raised);
+    painter.drawRoundedRect(box, 3, 3);
+    double left = box.left() + 4;
+    if (!user.badge.isEmpty()) {
+        if (!Prefs::get().lowData) {
+            auto *asset = Media::get().load(QString("https://cdn.discordapp.com/guild-tag-badges/%1/%2.png?size=32").arg(user.tagGuild).arg(user.badge));
+            if (viewer)
+                QObject::connect(asset, SIGNAL(changed()), viewer, update, Qt::UniqueConnection);
+            if (asset->state == Asset::Ready && !asset->size().isEmpty())
+                drawFitted(painter, QRectF(left - 1, box.top() + 1.5, 12, 12), asset);
+        }
+        left += 13;
+    }
+    painter.setPen(l.text);
+    painter.drawText(QRectF(left, box.top(), width, box.height()), Qt::AlignVCenter, user.guildTag);
     painter.restore();
 }

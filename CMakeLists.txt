@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(pullcord VERSION 0.3.0 LANGUAGES CXX)
+project(pullcord VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,11 +27,14 @@ qt_add_library(core STATIC
     src/prefs.cpp src/prefs.h
     src/proto.cpp src/proto.h
     src/client.cpp src/client.h
+    src/accounts.cpp src/accounts.h
     src/markup.cpp src/markup.h
     src/theme.cpp src/theme.h
     src/media.cpp src/media.h
     src/emoji.cpp src/emoji.h
     src/sidebar.cpp src/sidebar.h
+    src/viewer.cpp src/viewer.h
+    src/glide.cpp src/glide.h
     src/chat.cpp src/chat.h
     src/channel.cpp src/channel.h
     src/pages.cpp src/pages.h

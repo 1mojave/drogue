@@ -8,7 +8,11 @@ A Discord client for Windows and Linux that looks and works like Ripcord, writte
 - Tabs with their own back and forward history, several windows, and tabs restored at launch
 - Bookmark folders, friends, mentions, notifications and the event log
 - Sending, replying, editing, deleting, reactions, mentions and file uploads
-- Images, embeds, moving GIFs and short videos
+- Images, embeds, moving GIFs, and bot messages with sections, buttons and menus
+- Pictures, videos and sound files open inside Pullcord
+- Several accounts at once, each listed under its username
+- Avatar decorations, name colors, server tags, custom statuses, bios and pronouns, each with its own switch in Preferences
+- Smooth scrolling that follows your system's scroll speed
 - Your favorite GIFs from Discord: view, send, add and remove
 - Search, pinned messages, users list, typing indicators and tray notifications
 - Server settings: channels, roles, members, invites, bans, emoji and the audit log
@@ -40,13 +44,15 @@ Right-click servers, channels, tabs, people and messages for more. Drag the stri
 
 **Debian 13**
 
-    sudo apt install ./pullcord_0.3.0_amd64.deb
+    sudo apt install ./pullcord_0.4.0_amd64.deb
 
 **AppImage**, for Debian 13 and other Linux systems with glibc 2.38 or later
 
     sudo apt install libwebkit2gtk-4.1-0
-    chmod +x Pullcord-0.3.0-x86_64.AppImage
-    ./Pullcord-0.3.0-x86_64.AppImage
+    chmod +x Pullcord-0.4.0-x86_64.AppImage
+    ./Pullcord-0.4.0-x86_64.AppImage
+
+Use **Help > Add to Applications Menu** to get a menu entry and the right window icon.
 
 **Windows 10 and 11**
 
@@ -54,7 +60,7 @@ Unzip the download and run `pullcord.exe`. Keep the other files next to it. The 
 
 ## Signing in
 
-Open **Accounts** and press **Add Account**. Discord's own login page opens, where you can scan the QR code, use a passkey or type your password. Pullcord never sees your password.
+Open **Accounts** and press **Add Account**. Press it again to add another account. Discord's own login page opens, where you can scan the QR code, use a passkey or type your password. Pullcord never sees your password.
 
 You stay signed in inside that browser window. It hides after you sign in, and Pullcord sends its requests through it. The session is stored on your computer the way any browser stores one, in `%LOCALAPPDATA%\Pullcord` on Windows and `~/.local/share/pullcord` on Linux. Deleting the account in Pullcord clears it.
 

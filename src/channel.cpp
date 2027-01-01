@@ -14,6 +14,8 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QToolTip>
+#include <QHelpEvent>
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QTimer>
@@ -27,7 +29,7 @@
 constexpr int Longest = 2000;
 constexpr qint64 HeaviestUpload = 500ll << 20;
 
-QHash<Id, QString> ChannelPage::drafts;
+QHash<QString, QString> ChannelPage::drafts;
 
 InputBox::InputBox(Client &client, Id channel, QWidget *parent) : QTextEdit(parent), client(client), channel(channel)
 {
@@ -365,10 +367,44 @@ void UsersList::rebuild()
         if (!people.contains(store.me.id))
             people.prepend(store.me.id);
     }
+    if (Prefs::get().usersFit) {
+        const QFontMetrics metrics(Prefs::get().side());
+        int most = 0;
+        for (const Id id : std::as_const(people)) {
+            const auto tag = Prefs::get().serverTags ? store.users.value(id).guildTag : QString();
+            most = qMax(most, metrics.horizontalAdvance(label(id)) + (tag.isEmpty() ? 0 : metrics.horizontalAdvance(tag) + 26));
+        }
+        emit wanted(most + 46 + verticalScrollBar()->sizeHint().width());
+    }
     verticalScrollBar()->setSingleStep(20);
     verticalScrollBar()->setPageStep(viewport()->height());
     verticalScrollBar()->setRange(0, qMax(0, int(people.size()) * 20 + 4 - viewport()->height()));
     viewport()->update();
+}
+
+QString UsersList::label(Id user) const
+{
+    const auto &store = desk.client.store;
+    const auto name = store.name(store.channels.value(channel).guild, user);
+    return Prefs::get().tags ? name + " " + store.users.value(user).tag() : name;
+}
+
+bool UsersList::viewportEvent(QEvent *event)
+{
+    if (event->type() == QEvent::ToolTip) {
+        const auto *help = static_cast<QHelpEvent *>(event);
+        const auto &store = desk.client.store;
+        if (const Id id = at(help->pos())) {
+            auto tip = label(id) + "\n" + store.users.value(id).tag();
+            if (Prefs::get().customStatus && store.notes.contains(id))
+                tip += "\n" + store.notes.value(id);
+            QToolTip::showText(help->globalPos(), tip.toHtmlEscaped().replace('\n', "<br>"), viewport());
+        } else {
+            QToolTip::hideText();
+        }
+        return true;
+    }
+    return QAbstractScrollArea::viewportEvent(event);
 }
 
 void UsersList::resizeEvent(QResizeEvent *)
@@ -409,20 +445,27 @@ void UsersList::paintEvent(QPaintEvent *)
             painter.fillRect(box, l.highlight);
         if (color)
             painter.fillRect(QRect(1, box.top(), 2, 20), readable(color));
+        const auto person = store.users.value(id);
         int x = 5;
         if (pictures) {
-            drawAvatar(painter, QRectF(x, box.top() + 2, 16, 16), store.users.value(id).avatarUrl(), on ? l.highlighted : l.text, viewport(), SLOT(update()));
+            drawPerson(painter, QRectF(x, box.top() + 2, 16, 16), person, on ? l.highlighted : l.text, viewport(), SLOT(update()));
             x += 21;
         }
         painter.setPen(Qt::NoPen);
         painter.setBrush(statusColor(store.status(id)));
         painter.drawEllipse(QPointF(x + 4, box.top() + 10), 3, 3);
         x += 11;
-        painter.setPen(on ? l.highlighted : color ? readable(color) : l.text);
-        auto name = store.name(guild, id);
-        if (Prefs::get().tags)
-            name += " " + store.users.value(id).tag();
-        painter.drawText(QRect(x, box.top(), box.width() - x - 4, 20), Qt::AlignVCenter, painter.fontMetrics().elidedText(name, Qt::ElideRight, box.width() - x - 4));
+        const auto name = label(id);
+        const double tag = tagWidth(painter, person), room = qMax(20.0, box.width() - x - 4 - (tag ? tag + 5 : 0));
+        const double used = qMin(room, double(painter.fontMetrics().horizontalAdvance(name) + 1));
+        drawName(painter, QRectF(x, box.top(), used, 20), name, on || color ? User() : person, on ? l.highlighted : color ? readable(color) : l.text);
+        double next = x + used + 5;
+        drawTag(painter, next, box.top() + 10, person, viewport(), SLOT(update()));
+        next += tag ? tag + 5 : 0;
+        if (const auto said = store.notes.value(id); Prefs::get().customStatus && !said.isEmpty() && box.width() - next > 40) {
+            painter.setPen(on ? l.highlighted : l.dim);
+            painter.drawText(QRectF(next, box.top(), box.width() - next - 4, 20), Qt::AlignVCenter, painter.fontMetrics().elidedText(said, Qt::ElideRight, int(box.width() - next - 4)));
+        }
     }
 }
 
@@ -497,7 +540,17 @@ ChannelPage::ChannelPage(Desk &desk, Id channel) : Page(desk, QString("channel:%
     QTimer::singleShot(0, this, [this] { split->setSizes({split->width() - Prefs::get().usersWidth - 1, Prefs::get().usersWidth}); });
     connect(split, &QSplitter::splitterMoved, this, [this] {
         Prefs::get().usersWidth = split->sizes().value(1);
+        Prefs::get().usersFit = false;
         Prefs::get().later();
+    });
+    connect(users, &UsersList::wanted, this, [this](int width) {
+        width = qMin(width, 280);
+        if (width <= Prefs::get().usersWidth)
+            return;
+        Prefs::get().usersWidth = width;
+        Prefs::get().later();
+        if (split->width() > width + 200)
+            split->setSizes({split->width() - width - 1, width});
     });
 
     connect(input, &InputBox::sent, this, &ChannelPage::send);
@@ -595,7 +648,7 @@ ChannelPage::ChannelPage(Desk &desk, Id channel) : Page(desk, QString("channel:%
         load();
     });
 
-    input->setMessage(drafts.value(channel));
+    input->setMessage(drafts.value(this->place));
     if (client.known)
         input->setEnabled(client.store.canSend(channel));
     if (client.known && !client.store.channels.contains(channel))
@@ -610,7 +663,7 @@ ChannelPage::ChannelPage(Desk &desk, Id channel) : Page(desk, QString("channel:%
 ChannelPage::~ChannelPage()
 {
     if (!editing)
-        drafts[channel] = input->message();
+        drafts[place] = input->message();
 }
 
 QString ChannelPage::picture() const
@@ -701,7 +754,7 @@ void ChannelPage::edit(Id message)
     if (!m || m->author.id != client.store.me.id)
         return;
     if (!editing)
-        drafts[channel] = input->message();
+        drafts[place] = input->message();
     editing = message;
     replyTo = 0;
     input->setMessage(m->content);
@@ -714,7 +767,7 @@ void ChannelPage::cancel()
     note->hide();
     replyTo = 0;
     if (std::exchange(editing, 0))
-        input->setMessage(drafts.take(channel));
+        input->setMessage(drafts.take(place));
     input->setFocus();
 }
 

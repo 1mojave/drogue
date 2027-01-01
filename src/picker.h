@@ -112,7 +112,7 @@ class JumpBox : public QFrame {
     Q_OBJECT
 
 public:
-    JumpBox(Client &client, QWidget *parent);
+    explicit JumpBox(QWidget *parent);
 
 signals:
     void chosen(const QString &place, bool newTab);
@@ -122,7 +122,6 @@ protected:
 
 private:
     void fill(const QString &text);
-    Client &client;
     QLineEdit *search;
     QListWidget *list;
 };

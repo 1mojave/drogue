@@ -53,8 +53,13 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
     void scrollContentsBy(int, int) override;
+    bool viewportEvent(QEvent *event) override;
+
+signals:
+    void wanted(int width);
 
 private:
+    QString label(Id user) const;
     Id at(const QPoint &point) const;
     Desk &desk;
     const Id channel;
@@ -110,5 +115,5 @@ private:
     int reach = 0;
     QElapsedTimer typed;
     QPointer<QToolButton> arrow, caret, usersButton, emojiButton, gifButton, pinButton;
-    static QHash<Id, QString> drafts;
+    static QHash<QString, QString> drafts;
 };

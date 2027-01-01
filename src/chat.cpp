@@ -5,6 +5,7 @@
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QLocale>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -18,9 +19,10 @@
 #include "media.h"
 #include "prefs.h"
 #include "theme.h"
+#include "viewer.h"
 
 constexpr int Strip = 14;
-constexpr double WidestPicture = 400, TallestPicture = 400;
+constexpr double KeyHeight = 26;
 
 QSizeF EmojiPainter::intrinsicSize(QTextDocument *, int, const QTextFormat &format)
 {
@@ -34,14 +36,14 @@ void drawGlyph(QPainter &painter, const QRectF &box, const QString &key, QWidget
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
     if (key.startsWith('u')) {
         if (const auto *glyph = EmojiSet::find(key.mid(1)))
-            painter.drawPixmap(box, EmojiSet::pixmap(*glyph, qRound(box.width())), QRectF());
+            painter.drawPixmap(box, EmojiSet::pixmap(*glyph, qRound(box.width() * painter.device()->devicePixelRatioF())), QRectF());
     } else {
         const Emoji emoji{key.section(':', 1).toULongLong(), {}, key.startsWith('a') && Prefs::get().moveGifs};
-        auto *asset = Media::get().load(emoji.url());
+        auto *asset = Media::get().load(emoji.url(box.width() * painter.device()->devicePixelRatioF() > 48 ? 128 : 64));
         QObject::connect(asset, SIGNAL(changed()), viewer, SLOT(update()), Qt::UniqueConnection);
         if (asset->state == Asset::Ready) {
             const auto size = QSizeF(asset->size()).scaled(box.size(), Qt::KeepAspectRatio);
-            painter.drawPixmap(QRectF(box.center() - QPointF(size.width(), size.height()) / 2, size), asset->frame(), QRectF());
+            drawFitted(painter, QRectF(box.center() - QPointF(size.width(), size.height()) / 2, size), asset);
         }
     }
     painter.restore();
@@ -116,7 +118,8 @@ static bool same(const Message &a, const Message &b)
             out += QString("%1%2%3%4|").arg(r.count).arg(r.me).arg(r.emoji.id).arg(r.emoji.name);
         return out;
     };
-    return a.content == b.content && a.edited == b.edited && a.pinned == b.pinned && a.attachments.size() == b.attachments.size() && embeds(a) == embeds(b) && chips(a) == chips(b);
+    return a.content == b.content && a.edited == b.edited && a.pinned == b.pinned && a.attachments.size() == b.attachments.size() && embeds(a) == embeds(b) && chips(a) == chips(b)
+        && a.layout == b.layout;
 }
 
 bool ChatView::starts(const Message &before, const Message &now) const
@@ -291,12 +294,13 @@ static QString shrunk(const Picture &picture, const QSizeF &box, double ratio)
     return small.toString(QUrl::FullyEncoded);
 }
 
-double ChatView::layMedia(QList<Media> &list, const Picture &picture, const QString &label, double x, double y, double widest, bool hidden)
+double ChatView::layMedia(QList<Media> &list, const Picture &picture, const QString &label, double x, double y, double widest, bool hidden, double scale)
 {
     QSizeF size(picture.width, picture.height);
     if (size.isEmpty())
-        size = {300, 200};
-    const QSizeF room(qMin(widest, WidestPicture), TallestPicture);
+        size = {240, 160};
+    const double most = Prefs::get().pictureSize * scale;
+    const QSizeF room(qMin(widest, most), most * 0.8);
     if (size.width() > room.width() || size.height() > room.height())
         size.scale(room, Qt::KeepAspectRatio);
     size = QSizeF(qMax(16.0, std::round(size.width())), qMax(16.0, std::round(size.height())));
@@ -313,6 +317,157 @@ static std::unique_ptr<QTextDocument> document(EmojiPainter *emoji)
     return doc;
 }
 
+static Picture posterOf(Picture picture)
+{
+    QUrl poster(picture.url);
+    QUrlQuery query(poster);
+    query.addQueryItem("format", "webp");
+    poster.setQuery(query);
+    picture.url = poster.toString(QUrl::FullyEncoded);
+    return picture;
+}
+
+double ChatView::layKeys(Item &item, const QList<Press> &presses, double x, double y, double widest)
+{
+    const QFontMetricsF metrics(Prefs::get().chat());
+    double at = x;
+    for (const auto &press : presses) {
+        const double extra = (press.emoji.name.isEmpty() && !press.emoji.id ? 0 : press.label.isEmpty() ? 18 : 23) + (press.type == 2 ? press.url.isEmpty() ? 0 : 17 : 22);
+        const double width = std::ceil(qMin(widest, qMax(press.type == 2 ? 32.0 : 190.0, metrics.horizontalAdvance(press.label) + extra + 20)));
+        if (at > x && at + width > x + widest) {
+            at = x;
+            y += KeyHeight + 5;
+        }
+        item.keys << Key{QRectF(at, y, width, KeyHeight), press};
+        at += width + 5;
+    }
+    return y + KeyHeight;
+}
+
+double ChatView::layWords(Item &item, const QString &text, const Markup::Style &style, double x, double y, double widest)
+{
+    Card card;
+    card.framed = false;
+    card.text = document(emoji);
+    Markup::build(*card.text, text, style);
+    card.text->setTextWidth(widest);
+    card.at = {x, y};
+    card.box = QRectF(x, y, widest, card.text->size().height());
+    y = card.box.bottom();
+    item.cards.push_back(std::move(card));
+    return y;
+}
+
+double ChatView::layFile(Item &item, const QString &name, const QString &link, qint64 size, const Markup::Style &style, double x, double y, double widest)
+{
+    Card card;
+    card.text = document(emoji);
+    QTextCursor at(card.text.get());
+    card.text->setDocumentMargin(0);
+    card.text->setDefaultFont(style.font);
+    QTextCharFormat anchor, quiet;
+    anchor.setForeground(look().text);
+    anchor.setAnchor(true);
+    anchor.setAnchorHref(link);
+    anchor.setFontUnderline(true);
+    quiet.setForeground(look().dim);
+    at.insertText(name, anchor);
+    at.insertText("  " + sizeText(size), quiet);
+    const double width = qMin(widest - 5, card.text->idealWidth() + 11);
+    card.text->setTextWidth(width - 10);
+    card.at = {x + 10, y + 8};
+    card.box = QRectF(x + 5, y + 3, width, card.text->size().height() + 10);
+    y = card.box.bottom() + 3;
+    item.cards.push_back(std::move(card));
+    return y;
+}
+
+double ChatView::layParts(Item &item, const QList<Part> &parts, const Markup::Style &style, double x, double y, double widest)
+{
+    const auto &p = Prefs::get();
+    const bool pictures = p.images && !p.lowData;
+    for (const auto &part : parts) {
+        switch (part.kind) {
+        case Part::Text: {
+            double side = 0;
+            if (!part.pictures.isEmpty() && pictures) {
+                auto shown = part.pictures[0];
+                const double most = qMin(80.0, widest / 3);
+                QSizeF size(shown.width, shown.height);
+                size = size.isEmpty() ? QSizeF(most, most) : size.scaled(most, most, Qt::KeepAspectRatio);
+                shown.width = qRound(size.width());
+                shown.height = qRound(size.height());
+                layMedia(item.media, shown, {}, x + widest - shown.width, y + 2, most, shown.hidden && !item.opened);
+                side = shown.width + 10;
+            }
+            if (!part.presses.isEmpty()) {
+                const auto before = item.keys.size();
+                layKeys(item, part.presses, x, y + 2, widest / 2);
+                auto &key = item.keys[before];
+                key.box.moveRight(x + widest);
+                side = key.box.width() + 10;
+            }
+            const double top = y;
+            if (!part.text.isEmpty())
+                y = layWords(item, part.text, style, x, y, qMax(40.0, widest - side));
+            if (side > 0)
+                y = qMax(y, part.pictures.isEmpty() ? top + KeyHeight + 4 : pictures ? item.media.last().box.bottom() + 2 : y);
+            y += 3;
+            break;
+        }
+        case Part::Pictures: {
+            if (!pictures) {
+                for (const auto &picture : part.pictures)
+                    y = layWords(item, picture.link, style, x, y, widest);
+                break;
+            }
+            const double scale = part.pictures.size() > 1 ? 0.6 : 1;
+            double at = x, low = y;
+            for (const auto &picture : part.pictures) {
+                auto bottom = layMedia(item.media, picture.clip ? posterOf(picture) : picture, picture.clip ? "video" : QString(), at, y + 2, widest, picture.hidden && !item.opened, scale);
+                auto &box = item.media.last().box;
+                if (at > x && box.right() > x + widest) {
+                    y = low + 2;
+                    bottom += y + 2 - box.top();
+                    box.moveTopLeft({x, y + 2});
+                }
+                at = box.right() + 4;
+                low = qMax(low, bottom);
+            }
+            y = low + 4;
+            break;
+        }
+        case Part::File:
+            y = layFile(item, part.text, part.link, part.size, style, x - 5, y, widest);
+            break;
+        case Part::Line: {
+            const double gap = part.size > 1 ? 9 : 4;
+            if (part.visible)
+                item.rules << QRectF(x, std::round(y + gap), widest, 1);
+            y += gap * 2 + 1;
+            break;
+        }
+        case Part::Presses:
+            y = layKeys(item, part.presses, x, y + 2, widest) + 4;
+            break;
+        case Part::Box: {
+            if (!part.visible && !item.opened) {
+                y = layMedia(item.media, {{}, {}, 240, 60}, {}, x, y + 2, widest, true) + 4;
+                break;
+            }
+            const double width = qMin(widest, 480.0), top = y + 3;
+            item.frames << QRectF();
+            const auto at = item.frames.size() - 1;
+            y = layParts(item, part.inside, style, x + 9, top + 7, width - 18) + 5;
+            item.frames[at] = QRectF(x, top, width, y - top);
+            y += 4;
+            break;
+        }
+        }
+    }
+    return y;
+}
+
 void ChatView::lay(Item &item)
 {
     const auto &p = Prefs::get();
@@ -324,6 +479,9 @@ void ChatView::lay(Item &item)
     item.media.clear();
     item.cards.clear();
     item.chips.clear();
+    item.keys.clear();
+    item.frames.clear();
+    item.rules.clear();
     item.text.reset();
     item.reply = item.avatar = item.name = item.go = {};
     double y = 0;
@@ -353,7 +511,7 @@ void ChatView::lay(Item &item)
     }
     QString body = m.content;
     if (!m.system.isEmpty())
-        body = (m.type == 7 || m.content.isEmpty()) ? m.system : m.system + " " + m.content;
+        body = m.type == 41 && !m.content.isEmpty() ? m.system + "\n" + m.content : m.system;
     if (!body.isEmpty()) {
         item.text = document(emoji);
         Markup::build(*item.text, body, style);
@@ -362,7 +520,7 @@ void ChatView::lay(Item &item)
             QTextCharFormat quiet;
             quiet.setForeground(look().dim);
             quiet.setFontItalic(true);
-            end.select(QTextCursor::Document);
+            end.select(m.type == 41 ? QTextCursor::BlockUnderCursor : QTextCursor::Document);
             end.mergeCharFormat(quiet);
         }
         if (m.edited) {
@@ -380,35 +538,16 @@ void ChatView::lay(Item &item)
         y = layMedia(item.media, {QString("https://media.discordapp.net/stickers/%1.%2?size=160").arg(sticker.id).arg(sticker.animated ? "png" : "json"), {}, 128, 128}, sticker.name, left, y + 2, room, false);
     for (const auto &file : m.attachments) {
         if (p.images && !p.lowData && file.isImage()) {
-            y = layMedia(item.media, {file.proxy.isEmpty() ? file.url : file.proxy, file.url, file.width, file.height}, file.name, left, y, room, file.spoiler() && !item.opened) + 2;
+            y = layMedia(item.media, {file.proxy.isEmpty() ? file.url : file.proxy, file.url, file.width, file.height, false, file.url}, file.name, left, y, room, file.spoiler() && !item.opened) + 2;
         } else if (p.images && !p.lowData && file.isVideo()) {
-            auto poster = QUrl(file.proxy.isEmpty() ? file.url : file.proxy);
-            QUrlQuery query(poster);
-            query.addQueryItem("format", "webp");
-            poster.setQuery(query);
-            y = layMedia(item.media, {poster.toString(QUrl::FullyEncoded), file.url, file.width, file.height}, "video", left, y, room, file.spoiler() && !item.opened) + 2;
+            const Picture clip{file.proxy.isEmpty() ? file.url : file.proxy, file.url, file.width, file.height, false, file.url, true};
+            y = layMedia(item.media, posterOf(clip), "video", left, y, room, file.spoiler() && !item.opened) + 2;
         } else {
-            Card card;
-            card.text = document(emoji);
-            QTextCursor at(card.text.get());
-            card.text->setDocumentMargin(0);
-            card.text->setDefaultFont(style.font);
-            QTextCharFormat link, quiet;
-            link.setForeground(look().text);
-            link.setAnchor(true);
-            link.setAnchorHref(file.url);
-            link.setFontUnderline(true);
-            quiet.setForeground(look().dim);
-            at.insertText(file.name, link);
-            at.insertText("  " + sizeText(file.size), quiet);
-            const double width = qMin(room - 5, card.text->idealWidth() + 11);
-            card.text->setTextWidth(width - 10);
-            card.at = {left + 10, y + 8};
-            card.box = QRectF(left + 5, y + 3, width, card.text->size().height() + 10);
-            y = card.box.bottom() + 3;
-            item.cards.push_back(std::move(card));
+            y = layFile(item, file.name, file.url, file.size, style, left, y, room);
         }
     }
+    if (!m.parts.isEmpty())
+        y = layParts(item, m.parts, style, left + 5, y, room - 10);
     for (const auto &e : m.embeds) {
         if (!p.previews)
             break;
@@ -416,6 +555,7 @@ void ChatView::lay(Item &item)
         if (e.type == "gifv" && !e.video.url.isEmpty() && pictures) {
             auto clip = e.video;
             clip.link = e.url;
+            clip.clip = false;
             y = layMedia(item.media, clip, e.title, left, y + 2, room, false) + 2;
             continue;
         }
@@ -426,7 +566,6 @@ void ChatView::lay(Item &item)
             continue;
         }
         Card card;
-        card.color = e.color;
         card.text = document(emoji);
         card.text->setDocumentMargin(0);
         card.text->setDefaultFont(style.font);
@@ -478,9 +617,13 @@ void ChatView::lay(Item &item)
             shown.link = e.url.isEmpty() ? shown.link : e.url;
             if (!shown.url.isEmpty()) {
                 if (e.image.url.isEmpty() && e.type != "video") {
-                    const double scale = qMin(1.0, 120.0 / qMax(1, qMax(shown.width, shown.height)));
+                    const double scale = qMin(1.0, 80.0 / qMax(1, qMax(shown.width, shown.height)));
                     shown.width = qRound(shown.width * scale);
                     shown.height = qRound(shown.height * scale);
+                }
+                if (e.type == "video") {
+                    shown.clip = e.video.clip;
+                    shown.full = e.video.clip ? e.video.full : QString();
                 }
                 inner = layMedia(card.media, shown, e.type == "video" ? "video" : QString(), left + 10, inner + 4, width - 10, false);
             }
@@ -568,15 +711,16 @@ void ChatView::paintMedia(QPainter &painter, const Media &media)
     }
     auto *asset = ::Media::get().load(media.picture.url, media.picture.video);
     connect(asset, SIGNAL(changed()), viewport(), SLOT(update()), Qt::UniqueConnection);
-    const auto picture = asset->state == Asset::Ready ? asset->frame() : QPixmap();
-    if (picture.isNull()) {
+    if (asset->state != Asset::Ready || asset->size().isEmpty()) {
         painter.fillRect(media.box, look().alternate);
         painter.setPen(look().dim);
-        painter.drawText(media.box, Qt::AlignCenter | Qt::TextWordWrap, asset->state == Asset::Failed ? "Couldn't load image" : "");
+        if (media.label != "video")
+            painter.drawText(media.box, Qt::AlignCenter | Qt::TextWordWrap, asset->state == Asset::Failed ? "Couldn't load image" : "");
+        if (asset->state == Asset::Ready)
+            asset->frame();
     } else {
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        const auto size = QSizeF(picture.size()).scaled(media.box.size(), Qt::KeepAspectRatio);
-        painter.drawPixmap(QRectF(media.box.topLeft(), size), picture, QRectF());
+        const auto size = QSizeF(asset->size()).scaled(media.box.size(), Qt::KeepAspectRatio);
+        drawFitted(painter, QRectF(media.box.topLeft(), size), asset);
     }
     if (media.label == "video") {
         painter.setRenderHint(QPainter::Antialiasing);
@@ -587,6 +731,38 @@ void ChatView::paintMedia(QPainter &painter, const Media &media)
         painter.setBrush(Qt::white);
         painter.drawPolygon(QPolygonF({middle + QPointF(-6, -10), middle + QPointF(-6, 10), middle + QPointF(11, 0)}));
     }
+}
+
+void ChatView::paintKey(QPainter &painter, const Key &key)
+{
+    const auto &l = look();
+    const auto &press = key.press;
+    const auto fill = press.type != 2 ? l.base : press.style == 1 || press.style == 6 ? QColor(0x5865f2) : press.style == 3 ? QColor(0x248046) : press.style == 4 ? QColor(0xda373c) : l.raised;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    if (press.disabled)
+        painter.setOpacity(0.5);
+    painter.setPen(l.line);
+    painter.setBrush(fill);
+    painter.drawRoundedRect(key.box.adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
+    const auto ink = press.type == 2 && fill != l.raised ? QColor(Qt::white) : l.text;
+    double x = key.box.left() + 10, right = key.box.right() - 10;
+    if (press.emoji.id || !press.emoji.name.isEmpty()) {
+        drawGlyph(painter, QRectF(x, key.box.center().y() - 9, 18, 18), press.emoji.id ? QString("%1:%2").arg(press.emoji.animated ? "a" : "").arg(press.emoji.id) : "u" + press.emoji.name, viewport());
+        x += 23;
+    }
+    if (press.type != 2) {
+        painter.setPen(QPen(ink, 1.6));
+        const QPointF middle(right - 4, key.box.center().y());
+        painter.drawPolyline(QPolygonF({middle + QPointF(-4, -2), middle + QPointF(0, 2), middle + QPointF(4, -2)}));
+        right -= 14;
+    } else if (!press.url.isEmpty()) {
+        drawIcon(painter, QRectF(right - 11, key.box.center().y() - 5.5, 11, 11), "external-link-alt", ink);
+        right -= 16;
+    }
+    painter.setPen(ink);
+    painter.drawText(QRectF(x, key.box.top(), right - x + 2, key.box.height()), Qt::AlignVCenter, painter.fontMetrics().elidedText(press.label, Qt::ElideRight, int(right - x + 2)));
+    painter.restore();
 }
 
 void ChatView::paintItem(QPainter &painter, Item &item, int index)
@@ -615,25 +791,18 @@ void ChatView::paintItem(QPainter &painter, Item &item, int index)
         painter.fillRect(QRectF(0, 1, 2, item.height - 1), l.highlight);
     if (item.head) {
         if (p.avatars) {
-            const auto box = item.avatar.adjusted(0, 0, 0, 0);
-            const auto url = m.author.avatarUrl(p.avatarSize > 32 ? 128 : 64);
-            auto *asset = ::Media::get().load(url);
-            if (asset->state == Asset::Ready && !p.lowData)
-                drawAvatar(painter, box.adjusted(2, 2, -2, -2), url, l.text, viewport(), SLOT(update()));
-            else {
-                connect(asset, SIGNAL(changed()), viewport(), SLOT(update()), Qt::UniqueConnection);
-                drawRing(painter, box.adjusted(3, 3, -3, -3), l.text);
-            }
+            drawPerson(painter, item.avatar.adjusted(2, 2, -2, -2), m.author, l.text, viewport(), SLOT(update()));
         }
         auto font = painter.font();
         const auto normal = font;
         font.setBold(true);
         painter.setFont(font);
         const int color = client.store.color(home, m.author.id);
-        painter.setPen(color ? readable(color) : l.text);
         double x = item.name.left();
-        painter.drawText(QRectF(x, top, edge - x, lineHeight), Qt::AlignVCenter, item.author);
-        x += item.name.width() + 5;
+        const double spare = edge - x - 130;
+        const auto person = color ? User() : m.author;
+        drawName(painter, QRectF(x, top, qMax(40.0, qMin(std::ceil(item.name.width()) + 1, spare)), lineHeight), item.author, person, color ? readable(color) : l.text);
+        x += qMax(40.0, qMin(item.name.width(), spare)) + 5;
         if (p.statusInChat) {
             painter.setRenderHint(QPainter::Antialiasing);
             painter.setPen(Qt::NoPen);
@@ -642,6 +811,12 @@ void ChatView::paintItem(QPainter &painter, Item &item, int index)
             painter.setRenderHint(QPainter::Antialiasing, false);
             x += 11;
         }
+        painter.setFont(normal);
+        if (const double wide = tagWidth(painter, m.author); wide > 0) {
+            drawTag(painter, x, top + lineHeight / 2, m.author, viewport(), SLOT(update()));
+            x += wide + 5;
+        }
+        painter.setFont(font);
         painter.setPen(l.dim);
         if (m.author.bot) {
             painter.drawText(QRectF(x, top, 60, lineHeight), Qt::AlignVCenter, "BOT");
@@ -668,16 +843,26 @@ void ChatView::paintItem(QPainter &painter, Item &item, int index)
     }
     if (item.text)
         paintDoc(painter, *item.text, item.textAt, index, 0);
-    for (const auto &media : item.media)
-        paintMedia(painter, media);
-    int part = 0;
-    for (const auto &card : item.cards) {
-        ++part;
+    const auto panel = [&](const QRectF &box) {
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(Qt::NoPen);
         painter.setBrush(l.window);
-        painter.drawRoundedRect(card.box, 3, 3);
+        painter.drawRoundedRect(box, 3, 3);
         painter.setRenderHint(QPainter::Antialiasing, false);
+    };
+    for (const auto &box : item.frames)
+        panel(box);
+    for (const auto &box : item.rules)
+        painter.fillRect(box, l.faint);
+    for (const auto &media : item.media)
+        paintMedia(painter, media);
+    for (const auto &key : item.keys)
+        paintKey(painter, key);
+    int part = 0;
+    for (const auto &card : item.cards) {
+        ++part;
+        if (card.framed)
+            panel(card.box);
         paintDoc(painter, *card.text, card.at, index, part);
         for (const auto &media : card.media)
             paintMedia(painter, media);
@@ -794,7 +979,12 @@ ChatView::Hit ChatView::hit(const QPoint &at)
             }
     };
     pictures(item.media, -1);
-    if (out.media >= 0 || out.chip >= 0)
+    for (int n = 0; n < item.keys.size(); ++n)
+        if (item.keys[n].box.contains(here)) {
+            out.key = n;
+            out.link = item.keys[n].press.url;
+        }
+    if (out.media >= 0 || out.chip >= 0 || out.key >= 0)
         return out;
     if (item.text)
         words(*item.text, item.textAt);
@@ -861,11 +1051,51 @@ bool ChatView::copy()
     auto text = selecting ? selectedText() : QString();
     if (text.isEmpty() && !selecting && picked)
         if (const auto *m = message(picked))
-            text = m->content;
+            text = m->content.isEmpty() ? Part::words(m->parts) : m->content;
     if (text.isEmpty())
         return false;
     QApplication::clipboard()->setText(text);
     return true;
+}
+
+void ChatView::view(const Item &item, const QString &full)
+{
+    QList<Picture> all;
+    int chosen = 0;
+    const auto gather = [&](const QList<Media> &list) {
+        for (const auto &media : list)
+            if (!media.hidden && !media.picture.full.isEmpty()) {
+                if (media.picture.full == full)
+                    chosen = int(all.size());
+                all << media.picture;
+            }
+    };
+    gather(item.media);
+    for (const auto &card : item.cards)
+        gather(card.media);
+    if (all.isEmpty())
+        all << Picture{{}, full, 0, 0, false, full, true};
+    Viewer::open(this, all, chosen);
+}
+
+void ChatView::press(const Item &item, const Key &key)
+{
+    const auto &press = key.press;
+    if (press.disabled)
+        return;
+    if (press.url.startsWith("https://") || press.url.startsWith("http://")) {
+        QDesktopServices::openUrl(QUrl(press.url));
+    } else if (press.type == 2 && !press.id.isEmpty()) {
+        client.press(item.message, press);
+    } else if (press.type == 3) {
+        auto *menu = new QMenu(this);
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        for (const auto &choice : press.choices)
+            menu->addAction(QString(choice.label).replace('&', "&&"), this, [this, message = item.message, press, choice] { client.press(message, press, {choice.value}); });
+        menu->popup(viewport()->mapToGlobal(QPoint(int(key.box.left()), int(std::round(item.top) + key.box.bottom()) - verticalScrollBar()->value())));
+    } else {
+        emit client.notice("Pullcord can't use this one yet. Open Discord in your browser to answer it.");
+    }
 }
 
 void ChatView::act(const Hit &hit, const QPoint &at)
@@ -884,11 +1114,15 @@ void ChatView::act(const Hit &hit, const QPoint &at)
             item.opened = true;
             item.laid = false;
             arrange(true);
+        } else if (!media.picture.full.isEmpty()) {
+            view(item, media.picture.full);
         } else {
             const auto link = media.picture.link.isEmpty() ? media.picture.url : media.picture.link;
             if (link.startsWith("https://") || link.startsWith("http://"))
                 QDesktopServices::openUrl(QUrl(link));
         }
+    } else if (hit.key >= 0) {
+        press(item, item.keys[hit.key]);
     } else if (hit.link.startsWith("spoiler:")) {
         item.shown << hit.link.mid(8).toInt();
         item.laid = false;
@@ -897,6 +1131,8 @@ void ChatView::act(const Hit &hit, const QPoint &at)
         emit userMenuWanted(hit.link.mid(5).toULongLong(), viewport()->mapToGlobal(at));
     } else if (hit.link.startsWith("channel:")) {
         emit channelWanted(hit.link.mid(8).toULongLong());
+    } else if (std::any_of(item.message.attachments.begin(), item.message.attachments.end(), [&](const Attachment &file) { return file.url == hit.link && (file.isAudio() || file.isVideo()); })) {
+        view(item, hit.link);
     } else if (hit.link.startsWith("https://") || hit.link.startsWith("http://")) {
         QDesktopServices::openUrl(QUrl(hit.link));
     }
@@ -949,7 +1185,7 @@ void ChatView::mouseMoveEvent(QMouseEvent *event)
     if ((before.x() >= strip) != (last.x() >= strip))
         viewport()->update();
     const auto found = hit(last);
-    const bool hand = !found.link.isEmpty() || found.user || found.chip >= 0 || found.media >= 0 || found.reply || found.go;
+    const bool hand = !found.link.isEmpty() || found.user || found.chip >= 0 || found.media >= 0 || found.key >= 0 || found.reply || found.go;
     viewport()->setCursor(hand ? Qt::PointingHandCursor : selecting ? Qt::IBeamCursor : Qt::ArrowCursor);
 }
 
@@ -1010,14 +1246,6 @@ void ChatView::contextMenuEvent(QContextMenuEvent *event)
         emit userMenuWanted(found.user, event->globalPos());
     else
         emit menuWanted(id, event->globalPos(), found.link, found.picture);
-}
-
-void ChatView::wheelEvent(QWheelEvent *event)
-{
-    const auto &p = Prefs::get();
-    const double by = event->pixelDelta().isNull() ? event->angleDelta().y() * p.wheelSpeed * 1.5 : event->pixelDelta().y();
-    verticalScrollBar()->setValue(verticalScrollBar()->value() - qRound(p.invertWheel ? -by : by));
-    event->accept();
 }
 
 void ChatView::keyPressEvent(QKeyEvent *event)

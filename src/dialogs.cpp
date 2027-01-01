@@ -62,7 +62,7 @@ QHBoxLayout *line(QVBoxLayout *into)
 
 }
 
-Preferences::Preferences(Client &client, QWidget *parent) : QDialog(parent), client(client)
+Preferences::Preferences(QWidget *parent) : QDialog(parent)
 {
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowTitle("Preferences");
@@ -122,7 +122,8 @@ Preferences::Preferences(Client &client, QWidget *parent) : QDialog(parent), cli
     check(scrolling, "Invert scroll wheel in chat log", &Prefs::invertWheel);
     check(scrolling, "Auto-hide sidebar scrollbar", &Prefs::hideSidebarScrollbar);
     speed(scrolling, "Chat Scrolling Speed (Dragging)", &Prefs::dragSpeed, {}, 2);
-    speed(scrolling, "Chat Scrolling Speed (Wheel)", &Prefs::wheelSpeed, {}, 2);
+    check(scrolling, "Smooth scrolling", &Prefs::smoothScroll);
+    speed(scrolling, "Scrolling Speed (times your system's)", &Prefs::scrollSpeed, "x", 2);
     speed(scrolling, "Chat Scrolling Speed (Middle Click)", &Prefs::middleSpeed, "x", 1);
     g[0]->addStretch();
 
@@ -184,9 +185,24 @@ Preferences::Preferences(Client &client, QWidget *parent) : QDialog(parent), cli
     check(features, "Show avatars in chat", &Prefs::avatars);
     number(features, "Chat avatar size", &Prefs::avatarSize, 16, 128, 32);
     number(features, "Chat emoji size", &Prefs::emojiSize, 12, 128, 28);
+    number(features, "Largest picture size", &Prefs::pictureSize, 80, 1200, 300);
     d[0]->addStretch();
     auto *alerts = group("Notifications", d[1]);
     check(alerts, "Notify on incoming friend requests", &Prefs::friendAlerts);
+    auto *people = group("Profiles", d[1]);
+    const QList<QCheckBox *> extras{check(people, "Show avatar decorations", &Prefs::decorations), check(people, "Show name colors", &Prefs::nameColors),
+                                    check(people, "Show server tags", &Prefs::serverTags), check(people, "Show custom statuses", &Prefs::customStatus),
+                                    check(people, "Load bio and pronouns in profiles", &Prefs::profileDetails)};
+    auto *pair = line(people);
+    for (const bool on : {false, true}) {
+        auto *all = new QPushButton(on ? "Everything" : "Minimal");
+        all->setAutoDefault(false);
+        connect(all, &QPushButton::clicked, this, [extras, on] {
+            for (auto *box : extras)
+                box->setChecked(on);
+        });
+        pair->addWidget(all, 1);
+    }
     d[1]->addStretch();
 
     const auto font = [this, &p](QVBoxLayout *into, const QString &name, QString Prefs::*field, bool Prefs::*smooth, std::function<QFont()> usual) {

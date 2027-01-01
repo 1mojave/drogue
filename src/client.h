@@ -27,19 +27,24 @@ public:
     using Done = std::function<void(const QJsonValue &)>;
     using Fail = std::function<void(const QString &)>;
 
-    explicit Client(QObject *parent = nullptr);
+    explicit Client(const QString &key = {}, QObject *parent = nullptr);
     ~Client() override;
 
+    const QString key;
     Store store;
     std::function<bool(Id)> reading = [](Id) { return false; };
     State state = Starting;
-    bool known = false;
+    bool known = false, resting = false;
     QString statusText() const;
     bool signedIn() const { return session; }
 
     void start();
     void signIn();
     void signOut();
+    void retire();
+    void finish();
+    static QString profile(const QString &key);
+    QString mark(Id id) const { return (key.isEmpty() ? QString() : key + "/") + QString::number(id); }
     void connectNow();
     void disconnectNow();
 
@@ -54,6 +59,8 @@ public:
     void read(Id channel);
     void readMany(const QList<Id> &channels);
     void watch(Id channel, int last = 99);
+    Profile profile(Id user);
+    void press(const Message &message, const Press &press, const QStringList &values = {});
     void mute(Id guild, Id channel, bool on);
     void openDirect(Id user, std::function<void(Id)> done);
     void presence(const QString &status, bool away);
@@ -80,6 +87,7 @@ signals:
     void typingChanged(Id channel);
     void relationsChanged(Id added);
     void savedChanged();
+    void profileChanged(Id user);
     void notice(const QString &text);
 
 private:
@@ -116,6 +124,7 @@ private:
     bool session = false, wanted = true, acknowledged = true, greeted = false, live = false, quitting = false;
     QHash<qint64, Pending> pending;
     qint64 counter = 0;
+    QHash<Id, Profile> profiles;
     QTimer heart, again, acks;
     QSet<Id> ackQueue;
     QString sessionId, resumeUrl;

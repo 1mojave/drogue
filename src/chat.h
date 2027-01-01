@@ -65,7 +65,6 @@ protected:
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
-    void wheelEvent(QWheelEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void focusInEvent(QFocusEvent *) override { viewport()->update(); }
     void focusOutEvent(QFocusEvent *) override { viewport()->update(); }
@@ -81,7 +80,7 @@ private:
     };
     struct Card {
         QRectF box;
-        int color = -1;
+        bool framed = true;
         std::shared_ptr<QTextDocument> text;
         QPointF at;
         QList<Media> media;
@@ -89,6 +88,10 @@ private:
     struct Chip {
         QRectF box;
         Reaction reaction;
+    };
+    struct Key {
+        QRectF box;
+        Press press;
     };
     struct Item {
         Message message;
@@ -102,6 +105,8 @@ private:
         QList<Media> media;
         QList<Card> cards;
         QList<Chip> chips;
+        QList<Key> keys;
+        QList<QRectF> frames, rules;
         QSet<int> shown;
         bool opened = false;
     };
@@ -110,7 +115,7 @@ private:
         QString link, tip;
         Picture picture;
         Id user = 0;
-        int chip = -1, media = -1, card = -1;
+        int chip = -1, media = -1, card = -1, key = -1;
         bool reply = false, go = false;
     };
     struct Spot {
@@ -120,11 +125,18 @@ private:
 
     void arrange(bool keep);
     void lay(Item &item);
-    double layMedia(QList<Media> &list, const Picture &picture, const QString &label, double x, double y, double widest, bool hidden);
+    double layMedia(QList<Media> &list, const Picture &picture, const QString &label, double x, double y, double widest, bool hidden, double scale = 1);
+    double layKeys(Item &item, const QList<Press> &presses, double x, double y, double widest);
+    double layWords(Item &item, const QString &text, const Markup::Style &style, double x, double y, double widest);
+    double layFile(Item &item, const QString &name, const QString &link, qint64 size, const Markup::Style &style, double x, double y, double widest);
+    double layParts(Item &item, const QList<Part> &parts, const Markup::Style &style, double x, double y, double widest);
     void place();
     void paintItem(QPainter &painter, Item &item, int index);
     void paintDoc(QPainter &painter, QTextDocument &doc, QPointF at, int item, int part);
     void paintMedia(QPainter &painter, const Media &media);
+    void paintKey(QPainter &painter, const Key &key);
+    void view(const Item &item, const QString &full);
+    void press(const Item &item, const Key &key);
     Hit hit(const QPoint &at);
     Spot spot(const QPoint &at);
     int itemAt(double y) const;

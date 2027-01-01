@@ -1,4 +1,5 @@
 #include "picker.h"
+#include "accounts.h"
 
 #include <QApplication>
 #include <QHBoxLayout>
@@ -383,7 +384,7 @@ void GifPicker::openAt(const QPoint &corner)
 
 class JumpDelegate : public QStyledItemDelegate {
 public:
-    JumpDelegate(Client &client, QObject *parent) : QStyledItemDelegate(parent), client(client) {}
+    explicit JumpDelegate(QObject *parent) : QStyledItemDelegate(parent) {}
     QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override { return {100, 20}; }
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
@@ -411,25 +412,26 @@ public:
             drawBadge(*painter, QPointF(right - 8, box.center().y() + 1), badge, on);
             right -= 22;
         }
-        painter->drawText(QRect(box.left(), box.top(), right - box.left(), box.height()), Qt::AlignVCenter | Qt::AlignRight, side);
-        const int room = right - box.left() - 30 - painter->fontMetrics().horizontalAdvance(side);
+        const auto &metrics = painter->fontMetrics();
+        const int spare = right - box.left() - 36 - metrics.horizontalAdvance(index.data().toString());
+        const auto shownSide = spare < 30 ? QString() : metrics.elidedText(side, Qt::ElideRight, spare);
+        const int sideWidth = metrics.horizontalAdvance(shownSide);
+        painter->drawText(QRect(box.left(), box.top(), right - box.left(), box.height()), Qt::AlignVCenter | Qt::AlignRight, shownSide);
+        const int room = right - box.left() - 30 - sideWidth;
         painter->drawText(QRect(box.left() + 24, box.top(), room, box.height()), Qt::AlignVCenter, painter->fontMetrics().elidedText(index.data().toString(), Qt::ElideRight, room));
     }
-
-private:
-    Client &client;
 };
 
-JumpBox::JumpBox(Client &client, QWidget *parent) : QFrame(parent, Qt::Popup), client(client)
+JumpBox::JumpBox(QWidget *parent) : QFrame(parent, Qt::Popup)
 {
     setAttribute(Qt::WA_DeleteOnClose);
-    setFixedSize(300, 250);
+    setFixedSize(380, 300);
     search = new QLineEdit;
     list = new QListWidget;
     list->setFrameShape(QFrame::NoFrame);
     list->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     list->setFocusPolicy(Qt::NoFocus);
-    list->setItemDelegate(new JumpDelegate(client, this));
+    list->setItemDelegate(new JumpDelegate(this));
     auto *column = new QVBoxLayout(this);
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(0);
@@ -456,7 +458,6 @@ void JumpBox::fill(const QString &text)
     };
     QList<Found> found;
     const auto wanted = text.trimmed().toLower();
-    const auto &store = client.store;
     const auto consider = [&](const QString &name, const QString &place, const QString &side, const QString &image, const QString &symbol, int badge, Id last, bool fresh) {
         const auto plain = name.toLower();
         const auto bare = plain.startsWith('#') ? plain.mid(1) : plain;
@@ -481,18 +482,26 @@ void JumpBox::fill(const QString &text)
             score = badge ? 3 : fresh ? 2 : 1;
         found << Found{score, last, name, place, side, image, symbol, badge};
     };
-    for (Id id : store.directMessages()) {
-        const auto channel = store.channels[id];
-        const auto image = channel.recipients.size() == 1 ? store.users.value(channel.recipients[0]).avatarUrl() : QString();
-        consider(store.title(id), QString("channel:%1").arg(id), {}, image, {}, store.badge(id), channel.last, store.unread(id));
+    const bool several = Accounts::get().several();
+    for (const auto *client : std::as_const(Accounts::get().all)) {
+        const auto &store = client->store;
+        const auto owner = several ? Accounts::name(client) : QString();
+        const auto at = [&](Id id) { return Accounts::full(client, QString("channel:%1").arg(id)); };
+        for (Id id : store.directMessages()) {
+            const auto channel = store.channels[id];
+            const auto image = channel.recipients.size() == 1 ? store.users.value(channel.recipients[0]).avatarUrl() : QString();
+            consider(store.title(id), at(id), owner, image, {}, store.badge(id), channel.last, store.unread(id));
+        }
+        for (Id guild : store.orderedGuilds())
+            for (Id id : store.textChannels(guild))
+                consider(store.title(id), at(id), store.guilds[guild].name + (several ? " - " + owner : QString()), {}, {}, store.badge(id), store.channels[id].last, store.unread(id));
+        if (!wanted.isEmpty() && client->known) {
+            consider("Discord Friends", Accounts::full(client, "friends"), owner, {}, "book", 0, 0, false);
+            consider("Mentions", Accounts::full(client, "mentions"), owner, {}, "at", 0, 0, false);
+        }
     }
-    for (Id guild : store.orderedGuilds())
-        for (Id id : store.textChannels(guild))
-            consider(store.title(id), QString("channel:%1").arg(id), store.guilds[guild].name, {}, {}, store.badge(id), store.channels[id].last, store.unread(id));
     if (!wanted.isEmpty()) {
         consider("Notifications", "notifications", {}, {}, "bell", 0, 0, false);
-        consider("Discord Friends", "friends", {}, {}, "book", 0, 0, false);
-        consider("Mentions", "mentions", {}, {}, "at", 0, 0, false);
         consider("Accounts", "accounts", {}, {}, "user", 0, 0, false);
     }
     std::stable_sort(found.begin(), found.end(), [](const Found &a, const Found &b) { return std::pair(a.score, a.last) > std::pair(b.score, b.last); });

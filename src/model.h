@@ -19,10 +19,20 @@ struct User {
     Id id = 0;
     QString username, globalName, avatar, discriminator;
     bool bot = false;
+    QString decoration, guildTag, badge;
+    Id tagGuild = 0;
+    QList<int> colors;
     static User from(const QJsonObject &o);
     QString display() const { return globalName.isEmpty() ? username : globalName; }
     QString tag() const;
     QString avatarUrl(int size = 64) const;
+};
+
+struct Profile {
+    QString bio, pronouns;
+    QList<int> colors;
+    bool known = false;
+    static Profile from(const QJsonObject &o);
 };
 
 struct Member {
@@ -45,6 +55,33 @@ struct Picture {
     QString url, link;
     int width = 0, height = 0;
     bool video = false;
+    QString full;
+    bool clip = false, hidden = false;
+};
+
+struct Choice {
+    QString label, value;
+};
+
+struct Press {
+    int type = 2, style = 2;
+    QString label, id, url;
+    Emoji emoji;
+    bool disabled = false;
+    QList<Choice> choices;
+};
+
+struct Part {
+    enum Kind { Text, Pictures, File, Line, Presses, Box };
+    Kind kind = Text;
+    QString text, link;
+    qint64 size = 0;
+    bool visible = true;
+    QList<Picture> pictures;
+    QList<Press> presses;
+    QList<Part> inside;
+    static QList<Part> from(const QJsonArray &components);
+    static QString words(const QList<Part> &parts);
 };
 
 struct Attachment {
@@ -54,6 +91,7 @@ struct Attachment {
     bool spoiler() const { return name.startsWith("SPOILER_"); }
     bool isImage() const;
     bool isVideo() const;
+    bool isAudio() const;
 };
 
 struct Embed {
@@ -62,6 +100,7 @@ struct Embed {
     Picture image, thumbnail, video;
     QList<std::pair<QString, QString>> fields;
     static Embed from(const QJsonObject &o);
+    bool empty() const;
 };
 
 struct Reaction {
@@ -73,11 +112,15 @@ struct Reaction {
 struct Message {
     Id id = 0, channel = 0, guild = 0;
     int type = 0;
+    qint64 flags = 0;
     User author;
     QString content, system;
+    Id application = 0;
     bool edited = false, everyone = false, pinned = false;
     QList<Attachment> attachments;
     QList<Embed> embeds;
+    QList<Part> parts;
+    QByteArray layout;
     QList<Reaction> reactions;
     QList<User> mentions;
     QList<Id> mentionRoles;
@@ -87,6 +130,7 @@ struct Message {
     User replyAuthor;
     static Message from(const QJsonObject &o);
     bool isReply() const { return replyId != 0; }
+    void takeParts(const QJsonArray &components);
 };
 
 struct Overwrite {
@@ -161,7 +205,7 @@ public:
     QSet<Id> muted, quiet;
     QHash<Id, QHash<Id, qint64>> typing;
     QHash<Id, QList<Row>> rows;
-    QHash<Id, QString> presence;
+    QHash<Id, QString> presence, notes;
     QHash<Id, int> relations;
 
     void ready(const QJsonObject &data);
@@ -173,6 +217,7 @@ public:
     void guildSetting(const QJsonObject &o);
     int relate(const QJsonObject &o);
     void see(const QJsonObject &o);
+    void note(Id user, const QJsonObject &presence);
     void seeSelf(const QJsonArray &sessions, const QString &session);
     void addHistory(Id channel, Id before, const QList<Message> &messages);
     bool addMessage(const Message &message, bool reading);

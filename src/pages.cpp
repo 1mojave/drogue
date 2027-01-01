@@ -61,12 +61,18 @@ static void paintBase(QWidget *widget)
 AccountsPage::AccountsPage(Desk &desk) : Page(desk, "accounts")
 {
     panel = new QWidget;
-    panel->setFixedWidth(174);
+    panel->setFixedWidth(190);
     auto *column = new QVBoxLayout(panel);
     column->setContentsMargins(13, 10, 20, 10);
     column->setSpacing(0);
     enter = new QPushButton("Sign In");
-    connect(enter, &QPushButton::clicked, this, [this] { client.signedIn() ? client.connectNow() : client.signIn(); });
+    connect(enter, &QPushButton::clicked, this, [this] {
+        auto *one = picked();
+        if (!one)
+            Accounts::get().add();
+        else
+            one->signedIn() && one->state != Client::Rejected ? one->connectNow() : one->signIn();
+    });
     column->addWidget(enter);
     column->addSpacing(5);
     automatic = new QCheckBox("Auto-connect");
@@ -82,6 +88,7 @@ AccountsPage::AccountsPage(Desk &desk) : Page(desk, "accounts")
         head->setEnabled(false);
         labels[n] = new QLabel;
         labels[n]->setTextFormat(Qt::PlainText);
+        labels[n]->setWordWrap(true);
         labels[n]->setTextInteractionFlags(Qt::TextSelectableByMouse);
         column->addWidget(head);
         column->addWidget(labels[n]);
@@ -91,51 +98,85 @@ AccountsPage::AccountsPage(Desk &desk) : Page(desk, "accounts")
     row->setContentsMargins(0, 0, 0, 0);
     row->addStretch();
     row->addWidget(panel);
-    connect(&client, &Client::stateChanged, this, &AccountsPage::update);
-    connect(&client, &Client::ready, this, &AccountsPage::update);
+    const auto follow = [this](Client *one) {
+        connect(one, &Client::stateChanged, this, &AccountsPage::update);
+        connect(one, &Client::ready, this, &AccountsPage::update);
+    };
+    for (auto *one : std::as_const(Accounts::get().all))
+        follow(one);
+    connect(&Accounts::get(), &Accounts::added, this, [this, follow](Client *one) {
+        follow(one);
+        chosen = one;
+        update();
+    });
+    connect(&Accounts::get(), &Accounts::removed, this, &AccountsPage::update);
+    connect(&Accounts::get(), &Accounts::renamed, this, &AccountsPage::update);
     update();
+}
+
+QList<Client *> AccountsPage::people() const
+{
+    auto out = Accounts::get().all;
+    out.removeIf([](const Client *one) { return !Accounts::used(one); });
+    return out;
+}
+
+Client *AccountsPage::picked() const
+{
+    const auto all = people();
+    if (all.contains(chosen))
+        return chosen;
+    if (Accounts::get().all.contains(chosen))
+        return nullptr;
+    return all.value(0);
 }
 
 void AccountsPage::update()
 {
-    panel->setVisible(chosen);
+    auto *one = picked();
+    const auto state = one ? one->state : Accounts::get().all.contains(chosen) ? chosen->state : Accounts::get().all.first()->state;
+    const bool inside = one && one->signedIn() && state != Client::Rejected;
     automatic->setChecked(Prefs::get().autoConnect);
-    const auto state = client.state;
-    labels[0]->setText(client.statusText());
-    labels[1]->setText(client.signedIn() ? state == Client::Rejected ? "Refused by Discord" : "Accepted" : "Not signed in");
-    labels[2]->setText(client.known ? client.store.me.username : "-");
-    labels[3]->setText(client.known ? QString::number(client.store.me.id) : "-");
-    enter->setText(state == Client::Rejected || !client.signedIn() ? "Sign In" : "Connect");
+    labels[0]->setText(one ? one->statusText() : "-");
+    labels[1]->setText(inside ? "Accepted" : state == Client::Rejected ? "Refused by Discord" : "Not signed in");
+    labels[2]->setText(one ? Accounts::name(one) : "-");
+    const Id id = one ? one->known ? one->store.me.id : Prefs::get().account(one->key).user : 0;
+    labels[3]->setText(id ? QString::number(id) : "-");
+    enter->setText(inside ? "Connect" : "Sign In");
     enter->setEnabled(state != Client::Online && state != Client::Connecting && state != Client::Starting);
     if (!tools.isEmpty() && tools[0]) {
-        tools[0]->setEnabled(enter->isEnabled());
+        tools[0]->setEnabled(one && enter->isEnabled());
         tools[1]->setEnabled(state == Client::Online || state == Client::Connecting);
-        tools[2]->setEnabled(!client.signedIn() || state == Client::Rejected);
-        tools[3]->setEnabled(client.signedIn());
+        tools[2]->setEnabled(state != Client::Starting);
+        tools[3]->setEnabled(one);
     }
     QWidget::update();
 }
 
 void AccountsPage::remove()
 {
-    if (desk.confirm("Confirm Account Deletion", "Sign out of Discord and remove this account from Pullcord?", "Sign Out"))
-        client.signOut();
+    auto *one = picked();
+    if (one && desk.confirm("Confirm Account Deletion", "Sign out of " + Accounts::name(one) + " and remove it from Pullcord?", "Sign Out"))
+        Accounts::get().remove(one);
 }
 
 void AccountsPage::fillMenu(QMenu *menu)
 {
-    const auto state = client.state;
-    menu->addAction("Connect", &client, &Client::connectNow)->setEnabled(state != Client::Online && state != Client::Connecting);
-    menu->addAction("Disconnect", &client, &Client::disconnectNow)->setEnabled(state == Client::Online || state == Client::Connecting);
+    auto *one = picked();
+    const auto state = one ? one->state : Client::SignedOut;
+    menu->addAction("Connect", enter, &QPushButton::click)->setEnabled(one && enter->isEnabled());
+    menu->addAction("Disconnect", this, [one = QPointer(one)] {
+        if (one)
+            one->disconnectNow();
+    })->setEnabled(state == Client::Online || state == Client::Connecting);
     menu->addSeparator();
     auto *flag = menu->addAction("Auto-connect");
     flag->setCheckable(true);
     flag->setChecked(Prefs::get().autoConnect);
     connect(flag, &QAction::toggled, automatic, &QCheckBox::setChecked);
     menu->addSeparator();
-    auto *more = menu->addMenu(icon("plus"), "Add Account");
-    more->addAction(icon("discord"), "Discord", &client, &Client::signIn)->setEnabled(!client.signedIn() || state == Client::Rejected);
-    menu->addAction(icon("trash"), "Delete", this, &AccountsPage::remove)->setEnabled(client.signedIn());
+    menu->addAction(icon("plus"), "Add Account", &Accounts::get(), &Accounts::add);
+    menu->addAction(icon("trash"), "Delete", this, &AccountsPage::remove)->setEnabled(one);
 }
 
 void AccountsPage::addTools(QWidget *bar)
@@ -144,19 +185,23 @@ void AccountsPage::addTools(QWidget *bar)
     tools << tool({}, "Connect", bar) << tool({}, "Disconnect", bar);
     divider(bar);
     tools << tool("plus", "+Add Account", bar) << tool({}, "Delete", bar);
-    connect(tools[0], &QToolButton::clicked, &client, &Client::connectNow);
-    connect(tools[1], &QToolButton::clicked, &client, &Client::disconnectNow);
-    connect(tools[2], &QToolButton::clicked, &client, &Client::signIn);
+    connect(tools[0], &QToolButton::clicked, enter, &QPushButton::click);
+    connect(tools[1], &QToolButton::clicked, this, [this] {
+        if (auto *one = picked())
+            one->disconnectNow();
+    });
+    connect(tools[2], &QToolButton::clicked, &Accounts::get(), &Accounts::add);
     connect(tools[3], &QToolButton::clicked, this, &AccountsPage::remove);
     update();
 }
 
 void AccountsPage::mousePressEvent(QMouseEvent *event)
 {
-    if (event->pos().y() < 40)
+    const int y = event->pos().y();
+    if (y < 24)
         open = !open;
-    else
-        chosen = open && event->pos().y() < 84;
+    else if (const auto all = people(); open && (y - 26) / 45 < all.size())
+        chosen = all[(y - 26) / 45];
     update();
 }
 
@@ -165,49 +210,55 @@ void AccountsPage::paintEvent(QPaintEvent *)
     paintBase(this);
     QPainter painter(this);
     const auto &l = look();
-    const auto line = [&](int x, int y, const QString &symbol, const QString &text, const QColor &color) {
-        if (!symbol.isEmpty())
-            drawIcon(painter, QRectF(x, y + 2, 16, 14), symbol, color);
-        painter.setPen(color);
-        painter.drawText(QRect(x + 22, y, width(), 18), Qt::AlignVCenter, text);
-    };
-    line(5, 4, "discord", "Discord", l.text);
-    const bool any = client.signedIn();
-    line(5, 22, open ? "chevron-down" : "chevron-right", any ? "1 account" : "0 accounts", l.dim);
-    if (!any) {
-        painter.setPen(l.dim);
-        painter.drawText(rect().adjusted(20, 0, -180, 0), Qt::AlignCenter, client.state == Client::Helpless ? helpless
-                             : client.state == Client::Unreachable                                            ? "Can't reach Discord. Trying again."
-                             : client.state == Client::Starting                                               ? "Starting"
-                                                                                                              : "Press Add Account to sign in to Discord.");
+    const auto all = people();
+    drawIcon(painter, QRectF(5, 6, 16, 14), open ? "chevron-down" : "chevron-right", l.dim);
+    painter.setPen(l.dim);
+    painter.drawText(QRect(27, 4, width(), 18), Qt::AlignVCenter, all.size() == 1 ? QString("1 account") : QString("%1 accounts").arg(all.size()));
+    if (all.isEmpty()) {
+        const auto state = Accounts::get().all.first()->state;
+        painter.drawText(rect().adjusted(20, 0, -200, 0), Qt::AlignCenter, state == Client::Helpless ? helpless
+                             : state == Client::Unreachable                                            ? "Can't reach Discord. Trying again."
+                             : state == Client::Starting                                               ? "Starting"
+                                                                                                       : "Press Add Account to sign in to Discord.");
         return;
     }
     if (!open)
         return;
-    const QRect box(0, 43, width() - (chosen ? panel->width() : 0), 41);
-    auto text = l.text, quiet = l.dim;
-    if (chosen && hasFocus())
-        painter.fillRect(box, l.highlight), text = l.highlighted, quiet = l.highlighted;
-    const auto name = client.known ? client.store.me.display() : QString("Discord account");
-    line(26, 46, "user", name, text);
-    if (client.known) {
+    int y = 26;
+    for (const auto *one : all) {
+        const QRect box(0, y, width() - panel->width(), 45);
+        const bool on = all.size() > 1 && one == picked();
+        if (on)
+            painter.fillRect(box, l.highlight);
+        const auto text = on ? l.highlighted : l.text, quiet = on ? l.highlighted : l.dim;
+        drawAvatar(painter, QRectF(26, y + 7, 32, 32), Accounts::avatar(one), text, this, SLOT(update()));
+        auto name = Accounts::name(one);
+        painter.setPen(text);
+        painter.drawText(QRect(68, y + 4, box.width() - 72, 18), Qt::AlignVCenter, name);
+        if (one->known && one->store.me.display() != name) {
+            painter.setPen(quiet);
+            painter.drawText(QRect(68 + painter.fontMetrics().horizontalAdvance(name) + 8, y + 4, 300, 18), Qt::AlignVCenter, one->store.me.display());
+        }
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(statusColor(one->state == Client::Online ? "online" : "offline"));
+        painter.drawEllipse(QPointF(72, y + 32), 3.5, 3.5);
+        painter.setRenderHint(QPainter::Antialiasing, false);
         painter.setPen(quiet);
-        painter.drawText(QRect(48 + painter.fontMetrics().horizontalAdvance(name) + 8, 46, 300, 18), Qt::AlignVCenter, client.store.me.tag());
-    }
-    const auto state = client.statusText();
-    line(26, 64, client.state == Client::Online ? "dot-circle" : "ring", state, text);
-    if (Prefs::get().autoConnect) {
-        painter.setPen(quiet);
-        painter.drawText(QRect(48 + painter.fontMetrics().horizontalAdvance(state) + 7, 64, 300, 18), Qt::AlignVCenter, "(Auto-connect)");
+        painter.drawText(QRect(81, y + 22, 400, 18), Qt::AlignVCenter, one->statusText() + (Prefs::get().autoConnect ? "  (Auto-connect)" : ""));
+        y += 45;
     }
 }
 
 QList<NotificationsPage::Entry> NotificationsPage::entries;
-bool NotificationsPage::hideFriends = false;
+QSet<const Client *> NotificationsPage::hidden;
 
-int NotificationsPage::count(const Client &client)
+int NotificationsPage::count()
 {
-    return int(entries.size()) + (!hideFriends && !client.store.related({3}).isEmpty() ? 1 : 0);
+    int out = int(entries.size());
+    for (const auto *one : std::as_const(Accounts::get().all))
+        out += !hidden.contains(one) && !one->store.related({3}).isEmpty();
+    return out;
 }
 
 NotificationsPage::NotificationsPage(Desk &desk) : Page(desk, "notifications")
@@ -225,15 +276,22 @@ NotificationsPage::NotificationsPage(Desk &desk) : Page(desk, "notifications")
     auto *column = new QVBoxLayout(this);
     column->setContentsMargins(0, 0, 0, 0);
     column->addWidget(area);
-    connect(&client, &Client::relationsChanged, this, &NotificationsPage::rebuild);
-    connect(&client, &Client::ready, this, &NotificationsPage::rebuild);
+    const auto follow = [this](Client *one) {
+        connect(one, &Client::relationsChanged, this, &NotificationsPage::rebuild);
+        connect(one, &Client::ready, this, &NotificationsPage::rebuild);
+    };
+    for (auto *one : std::as_const(Accounts::get().all))
+        follow(one);
+    connect(&Accounts::get(), &Accounts::added, this, follow);
+    connect(&Accounts::get(), &Accounts::removed, this, &NotificationsPage::rebuild);
     rebuild();
 }
 
 void NotificationsPage::clear()
 {
     entries.clear();
-    hideFriends = true;
+    for (const auto *one : std::as_const(Accounts::get().all))
+        hidden << one;
     rebuild();
     emit dismissed();
 }
@@ -257,9 +315,11 @@ void NotificationsPage::rebuild()
         delete item;
     }
     auto shown = entries;
-    const int waiting = int(client.store.related({3}).size());
-    if (waiting && !hideFriends)
-        shown.prepend({QString("%1 pending friend request(s)").arg(waiting), "Open Friends", "friends", 0, true});
+    for (auto *one : std::as_const(Accounts::get().all)) {
+        const int waiting = int(one->store.related({3}).size());
+        if (waiting && !hidden.contains(one))
+            shown.prepend({(Accounts::get().several() ? Accounts::name(one) + ": " : QString()) + QString("%1 pending friend request(s)").arg(waiting), "Open Friends", Accounts::full(one, "friends"), 0, one});
+    }
     for (const auto &entry : shown) {
         auto *box = new QFrame;
         box->setObjectName("entry");
@@ -280,9 +340,9 @@ void NotificationsPage::rebuild()
         column->addWidget(box);
         const auto dismiss = [this, entry] {
             if (entry.friends)
-                hideFriends = true;
+                hidden << entry.friends;
             else
-                entries.removeIf([&](const Entry &known) { return known.message == entry.message; });
+                entries.removeIf([&](const Entry &known) { return known.message == entry.message && known.place == entry.place; });
             QMetaObject::invokeMethod(this, &NotificationsPage::rebuild, Qt::QueuedConnection);
             emit dismissed();
         };
@@ -290,7 +350,7 @@ void NotificationsPage::rebuild()
         connect(go, &QPushButton::clicked, this, [this, entry, dismiss] {
             if (!entry.friends)
                 dismiss();
-            emit desk.openWanted(entry.place, false);
+            emit chosen(entry.place);
         });
     }
     if (shown.isEmpty()) {
@@ -537,5 +597,5 @@ Page *makePage(Desk &desk, const QString &place)
         return new MessagesPage(desk, place);
     if (kind == "log")
         return new LogPage(desk);
-    return new Page(desk, "");
+    return new Page(desk, {});
 }

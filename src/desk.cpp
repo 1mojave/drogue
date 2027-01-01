@@ -1,4 +1,5 @@
 #include "desk.h"
+#include "accounts.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -24,43 +25,128 @@
 #include "server.h"
 #include "sidebar.h"
 #include "theme.h"
+#include "viewer.h"
+
+static QString tagOf(const User &person)
+{
+    return person.discriminator.isEmpty() || person.discriminator == "0" ? person.tag() : "#" + person.discriminator;
+}
+
+static QString statusOf(const Store &store, Id user)
+{
+    const auto status = store.status(user);
+    const auto note = Prefs::get().customStatus ? store.notes.value(user) : QString();
+    return QString(status == "online" ? "Online" : status == "idle" ? "Idle" : status == "dnd" ? "Do Not Disturb" : "Offline") + (note.isEmpty() ? "" : " - " + note);
+}
 
 class CardWidget : public QWidget {
 public:
-    CardWidget(Client &client, Id user, Id guild) : client(client), user(user), guild(guild)
+    CardWidget(Client &client, Id user, Id guild, bool large = false) : client(client), user(user), guild(guild), face(large ? 64 : 40), left(large ? 92 : 62)
     {
-        const QFontMetrics metrics(font());
-        setMinimumSize(qMax(145, metrics.horizontalAdvance(client.store.name(guild, user)) + 90), 72);
+        auto bold = font();
+        bold.setBold(true);
+        const QFontMetrics metrics(font()), heavy(bold);
+        const auto person = client.store.users.value(user);
+        QPixmap sheet(1, 1);
+        QPainter painter(&sheet);
+        painter.setFont(font());
+        const int wide = qMax(heavy.horizontalAdvance(client.store.name(guild, user)) + int(tagWidth(painter, person)) + 6, metrics.horizontalAdvance(tagOf(person)));
+        setMinimumSize(left + qMax(wide, qMin(260, metrics.horizontalAdvance(statusOf(client.store, user)) + 14)) + 14, large ? 92 : 74);
     }
 
 protected:
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
-        const auto person = client.store.users.value(user);
+        const auto &store = client.store;
+        const auto person = store.users.value(user);
         const auto &l = look();
-        drawAvatar(painter, QRectF(10, 16, 40, 40), person.avatarUrl(), l.text, this, SLOT(update()));
+        const double middle = height() / 2.0;
+        drawPerson(painter, QRectF((left - face) / 2.0, middle - face / 2.0, face, face), person, l.text, this, SLOT(update()));
         auto font = painter.font();
         const auto normal = font;
+        const double tag = tagWidth(painter, person);
         font.setBold(true);
         painter.setFont(font);
-        painter.setPen(l.text);
-        painter.drawText(60, 20, client.store.name(guild, user));
+        const auto name = store.name(guild, user);
+        const int color = store.color(guild, user);
+        const double used = qMin(width() - left - 8 - (tag ? tag + 6 : 0), painter.fontMetrics().horizontalAdvance(name) + 1.0);
+        drawName(painter, QRectF(left, middle - 30, used, 20), name, color ? User() : person, color ? readable(color) : l.text);
         painter.setFont(normal);
+        drawTag(painter, left + used + 6, middle - 20, person, this, SLOT(update()));
         painter.setPen(l.dim);
-        painter.drawText(60, 39, person.discriminator.isEmpty() || person.discriminator == "0" ? person.tag() : "#" + person.discriminator);
-        const auto status = client.store.status(user);
+        painter.drawText(QRectF(left, middle - 10, width() - left - 4, 20), Qt::AlignVCenter, tagOf(person));
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(Qt::NoPen);
-        painter.setBrush(statusColor(status));
-        painter.drawEllipse(QPointF(64, 58), 4.5, 4.5);
+        painter.setBrush(statusColor(store.status(user)));
+        painter.drawEllipse(QPointF(left + 4, middle + 20), 4.5, 4.5);
         painter.setPen(l.text);
-        painter.drawText(74, 63, status == "online" ? "Online" : status == "idle" ? "Idle" : status == "dnd" ? "Do Not Disturb" : "Offline");
+        const int room = width() - left - 18;
+        painter.drawText(QRectF(left + 14, middle + 10, room, 20), Qt::AlignVCenter, painter.fontMetrics().elidedText(statusOf(store, user), Qt::ElideRight, room));
     }
 
 private:
     Client &client;
     Id user, guild;
+    int face, left;
+};
+
+class ProfileDialog : public QDialog {
+public:
+    ProfileDialog(Client &client, Id user, Id guild, QWidget *parent) : QDialog(parent), client(client), user(user)
+    {
+        setAttribute(Qt::WA_DeleteOnClose);
+        setWindowTitle(client.store.name(guild, user));
+        auto *column = new QVBoxLayout(this);
+        column->setContentsMargins(0, 0, 0, 10);
+        column->setSpacing(4);
+        strip = new QLabel;
+        strip->setFixedHeight(26);
+        column->addWidget(strip);
+        column->addWidget(new CardWidget(client, user, guild, true));
+        auto *inside = new QVBoxLayout;
+        inside->setContentsMargins(14, 0, 14, 0);
+        column->addLayout(inside);
+        for (auto *label : {&pronouns, &note, &bio}) {
+            *label = new QLabel;
+            (*label)->setTextFormat(Qt::PlainText);
+            (*label)->setWordWrap(true);
+            (*label)->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            inside->addWidget(*label);
+        }
+        pronouns->setForegroundRole(QPalette::PlaceholderText);
+        auto *since = new QLabel("Account created " + QLocale().toString(QDateTime::fromMSecsSinceEpoch(millisOf(user)).date(), QLocale::LongFormat));
+        since->setEnabled(false);
+        inside->addWidget(since);
+        column->addStretch();
+        setMinimumWidth(330);
+        connect(&client, &Client::profileChanged, this, [this](Id changed) {
+            if (changed == this->user)
+                fill();
+        });
+        fill();
+    }
+
+private:
+    void fill()
+    {
+        const auto about = Prefs::get().profileDetails ? client.profile(user) : Profile();
+        const auto put = [](QLabel *label, const QString &text) {
+            label->setText(text);
+            label->setVisible(!text.isEmpty());
+        };
+        put(pronouns, about.pronouns);
+        put(note, Prefs::get().customStatus ? client.store.notes.value(user) : QString());
+        static const QRegularExpression emoji("<a?(:\\w+:)\\d+>");
+        put(bio, QString(about.bio).replace(emoji, "\\1"));
+        strip->setVisible(!about.colors.isEmpty());
+        if (!about.colors.isEmpty())
+            strip->setStyleSheet(QString("background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 %1, stop:1 %2);").arg(QColor::fromRgb(QRgb(about.colors.first())).name(), QColor::fromRgb(QRgb(about.colors.last())).name()));
+        adjustSize();
+    }
+    Client &client;
+    const Id user;
+    QLabel *strip, *pronouns, *note, *bio;
 };
 
 QWidgetAction *userCard(Client &client, Id user, Id guild, QObject *parent)
@@ -106,8 +192,9 @@ void Desk::userMenu(Id user, Id guild, Id channel, const QPoint &at)
     auto *menu = new QMenu(window);
     const auto person = client.store.users.value(user);
     auto &p = Prefs::get();
+    menu->addAction(icon("user"), "View Profile", this, [this, user, guild] { (new ProfileDialog(client, user, guild, window))->show(); });
     menu->addAction(icon("at"), "Copy Name && Tag", this, [person] { copyText(person.tag().startsWith('@') ? person.username : person.tag()); });
-    menu->addAction(icon("image"), "View Avatar", this, [person] { QDesktopServices::openUrl(QUrl(person.avatarUrl(1024))); })->setEnabled(!person.avatar.isEmpty());
+    menu->addAction(icon("image"), "View Avatar", this, [this, person] { Viewer::open(window, {Picture{person.avatarUrl(64), person.avatarUrl(1024), 1024, 1024, false, person.avatarUrl(1024)}}, 0); })->setEnabled(!person.avatar.isEmpty());
     auto *more = menu->addMenu(icon("wrench"), "Advanced");
     more->addAction(QString("Copy User ID: %1").arg(user), this, [user] { copyText(QString::number(user)); });
     more->addAction("Account created " + made(user))->setEnabled(false);
@@ -232,7 +319,7 @@ void Desk::messageMenu(const Message &message, const QString &link, const Pictur
     }
     if (mine)
         menu->addAction(icon("edit"), "Edit Message", this, [this, message] { emit editWanted(message.channel, message.id); });
-    menu->addAction(icon("paperclip"), "Copy Message to Clipboard", this, [message] { copyText(message.content); });
+    menu->addAction(icon("paperclip"), "Copy Message to Clipboard", this, [message] { copyText(message.content.isEmpty() ? Part::words(message.parts) : message.content); });
     menu->addAction(icon("comments"), "Message Details...", this, [this, message] { details(message); });
     menu->addAction(icon("times"), "Delete Message", this, [this, message] {
         if (QApplication::keyboardModifiers() & Qt::ShiftModifier || confirm("Delete Message", "Delete this message? This can't be undone.", "Delete"))
@@ -255,18 +342,19 @@ void Desk::messageMenu(const Message &message, const QString &link, const Pictur
 void Desk::addBookmarks(QMenu *menu, Id channel, int folder)
 {
     auto &p = Prefs::get();
+    const auto mark = client.mark(channel);
     const auto done = [] {
         Prefs::get().save();
         emit Prefs::get().bookmarksChanged();
     };
     if (folder >= 0 && folder < p.folders.size()) {
         menu->addAction(icon("bookmark"), "Remove from " + escaped(p.folders[folder].name), this, [=] {
-            Prefs::get().folders[folder].items.removeAll(channel);
+            Prefs::get().folders[folder].items.removeAll(mark);
             done();
         });
         const auto shift = [=](int by) {
             auto &items = Prefs::get().folders[folder].items;
-            const auto at = items.indexOf(channel), to = at + by;
+            const auto at = items.indexOf(mark), to = at + by;
             if (at >= 0 && to >= 0 && to < items.size())
                 items.swapItemsAt(at, to);
             done();
@@ -279,12 +367,12 @@ void Desk::addBookmarks(QMenu *menu, Id channel, int folder)
     for (int n = 0; n < p.folders.size(); ++n) {
         auto *entry = list->addAction(icon("star"), escaped(p.folders[n].name), this, [=] {
             auto &target = Prefs::get().folders[n];
-            if (!target.items.contains(channel))
-                target.items << channel;
+            if (!target.items.contains(mark))
+                target.items << mark;
             target.open = true;
             done();
         });
-        entry->setEnabled(!p.folders[n].items.contains(channel));
+        entry->setEnabled(!p.folders[n].items.contains(mark));
     }
     list->addSeparator();
     list->addAction("Add to New Bookmark Folder...", this, [=, this] {
@@ -292,7 +380,7 @@ void Desk::addBookmarks(QMenu *menu, Id channel, int folder)
         const auto name = QInputDialog::getText(window, "Add Bookmark", "New folder name:", QLineEdit::Normal, "Unnamed Folder", &ok).trimmed();
         if (!ok || name.isEmpty())
             return;
-        Prefs::get().folders << Folder{name, true, {channel}};
+        Prefs::get().folders << Folder{name, true, {mark}};
         done();
     });
 }
@@ -354,7 +442,7 @@ void Desk::serverMenu(Id id, const QPoint &at)
         auto &p = Prefs::get();
         for (Id category : client.store.categories(id))
             open ? void(p.shutCategories.remove(category)) : void(p.shutCategories.insert(category));
-        p.openGuilds << id;
+        p.openGuilds << client.mark(id);
         p.later();
         emit p.bookmarksChanged();
     };
@@ -398,11 +486,11 @@ void Desk::sectionMenu(bool bookmarks, const QPoint &at)
             for (auto &folder : p.folders)
                 folder.open = open;
         } else if (open) {
-            p.openGuilds << 0;
+            p.openGuilds << client.mark(0);
             for (Id guild : client.store.orderedGuilds())
-                p.openGuilds << guild;
+                p.openGuilds << client.mark(guild);
         } else {
-            p.openGuilds.clear();
+            p.openGuilds.removeIf([this](const QString &item) { return Accounts::owns(&client, item); });
         }
         p.later();
         emit p.bookmarksChanged();
@@ -420,9 +508,15 @@ void Desk::sectionMenu(bool bookmarks, const QPoint &at)
         menu->addAction("Manage Bookmarks", this, &Desk::manageBookmarks);
     } else {
         fillDiscord(menu);
+        menu->addSeparator();
+        menu->addAction(icon("plus"), "Add Account", &Accounts::get(), &Accounts::add);
+        menu->addAction(icon("sign-out-alt"), "Sign Out of " + escaped(Accounts::name(&client)) + "...", this, [this] {
+            if (confirm("Sign Out", "Sign out of " + Accounts::name(&client) + " and remove it from Pullcord?", "Sign Out"))
+                Accounts::get().remove(&client);
+        });
     }
     menu->addSeparator();
-    const QString place = bookmarks ? "Bookmarks" : "Discord";
+    const QString place = bookmarks ? QString("Bookmarks") : escaped(Accounts::name(&client));
     menu->addAction(icon("expand-arrows-alt"), "Expand All in " + place, this, [fold] { fold(true); });
     menu->addAction(icon("compress-arrows-alt"), "Collapse All in " + place, this, [fold] { fold(false); });
     show(menu, at);
@@ -450,7 +544,7 @@ static QIcon dot(const QColor &color)
 
 void Desk::setStatus(const QString &status)
 {
-    Prefs::get().presence = status;
+    Prefs::get().account(client.key).presence = status;
     Prefs::get().save();
     client.presence(status, false);
 }
@@ -584,7 +678,7 @@ void Desk::manageServers()
         for (int n = 0; n < dialog->list->count(); ++n)
             order << dialog->list->item(n)->data(Qt::UserRole).toULongLong();
         client.store.order = order;
-        Prefs::get().serverOrder = order;
+        Prefs::get().account(client.key).order = order;
         Prefs::get().save();
         emit Prefs::get().bookmarksChanged();
     };
@@ -641,8 +735,10 @@ void Desk::manageBookmarks()
         for (int n = 0; n < folders.size(); ++n) {
             auto *head = new QListWidgetItem(icon("star"), folders[n].name, dialog->list);
             head->setData(Qt::UserRole, n);
-            for (Id id : folders[n].items) {
-                auto *item = new QListWidgetItem("        " + client.store.title(id), dialog->list);
+            for (const auto &id : folders[n].items) {
+                const auto *owner = Accounts::get().of(id);
+                const auto title = owner ? owner->store.title(Accounts::bare(id).toULongLong()) : QString("Unknown Channel");
+                auto *item = new QListWidgetItem("        " + title + (owner && Accounts::get().several() ? " - " + Accounts::name(owner) : QString()), dialog->list);
                 item->setData(Qt::UserRole, n);
                 item->setData(Qt::UserRole + 1, id);
             }
@@ -660,8 +756,8 @@ void Desk::manageBookmarks()
             return;
         auto &folders = Prefs::get().folders;
         const int folder = item->data(Qt::UserRole).toInt();
-        const Id id = item->data(Qt::UserRole + 1).toULongLong();
-        if (id) {
+        const auto id = item->data(Qt::UserRole + 1).toString();
+        if (!id.isEmpty()) {
             auto &items = folders[folder].items;
             const auto at = items.indexOf(id);
             if (at + by >= 0 && at + by < items.size())
@@ -685,8 +781,8 @@ void Desk::manageBookmarks()
         if (!item)
             return;
         const int folder = item->data(Qt::UserRole).toInt();
-        const Id id = item->data(Qt::UserRole + 1).toULongLong();
-        id ? void(Prefs::get().folders[folder].items.removeAll(id)) : void(Prefs::get().folders.removeAt(folder));
+        const auto id = item->data(Qt::UserRole + 1).toString();
+        !id.isEmpty() ? void(Prefs::get().folders[folder].items.removeAll(id)) : void(Prefs::get().folders.removeAt(folder));
         done();
     });
     fill();
@@ -712,10 +808,10 @@ void Desk::game()
 {
     bool ok = false;
     auto &p = Prefs::get();
-    const auto name = QInputDialog::getText(window, "Discord Games", "Show this game as being played. Leave empty to show none.", QLineEdit::Normal, p.game, &ok).trimmed();
+    const auto name = QInputDialog::getText(window, "Discord Games", "Show this game as being played. Leave empty to show none.", QLineEdit::Normal, p.account(client.key).game, &ok).trimmed();
     if (!ok)
         return;
-    p.game = name;
+    p.account(client.key).game = name;
     p.save();
     client.presence(client.store.status(client.store.me.id), false);
 }

@@ -5,6 +5,10 @@
 #include <QDesktopServices>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPixmap>
+#include <QStandardPaths>
+#include <QSaveFile>
+#include <QDir>
 #include <QVBoxLayout>
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -225,7 +229,7 @@ bool NavBar::event(QEvent *event)
     return QWidget::event(event);
 }
 
-StatusBar::StatusBar(Client &client, QWidget *parent) : QWidget(parent), client(client)
+StatusBar::StatusBar(QWidget *parent) : QWidget(parent)
 {
     setFixedHeight(21);
     clear.setSingleShot(true);
@@ -244,6 +248,8 @@ void StatusBar::say(const QString &next)
 
 void StatusBar::paintEvent(QPaintEvent *)
 {
+    if (!client)
+        return;
     QPainter painter(this);
     const auto &l = look();
     painter.fillRect(rect(), l.window);
@@ -251,20 +257,20 @@ void StatusBar::paintEvent(QPaintEvent *)
     painter.fillRect(QRect(split - 1, 0, 1, height()), l.line);
     const QRect left(0, 1, split - 1, 20), right(split + 8, 1, width() - split - 16, 20);
     painter.setPen(l.text);
-    if (client.known) {
-        drawAvatar(painter, QRectF(2, 3, 16, 16), client.store.me.avatarUrl(), l.text, this, SLOT(update()));
+    if (client->known) {
+        drawAvatar(painter, QRectF(2, 3, 16, 16), client->store.me.avatarUrl(), l.text, this, SLOT(update()));
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(Qt::NoPen);
-        painter.setBrush(client.state == Client::Online ? statusColor(client.store.status(client.store.me.id)) : statusColor("offline"));
+        painter.setBrush(client->state == Client::Online ? statusColor(client->store.status(client->store.me.id)) : statusColor("offline"));
         painter.drawEllipse(QPointF(29, 11.5), 3, 3);
         painter.setPen(l.text);
-        const auto name = client.store.me.display() + (client.state == Client::Connecting ? " (Connecting)" : client.state == Client::Online ? "" : " (Offline)");
+        const auto name = client->store.me.display() + (client->state == Client::Connecting ? " (Connecting)" : client->state == Client::Online ? "" : " (Offline)");
         painter.drawText(left.adjusted(39, 0, -4, 0), Qt::AlignVCenter, painter.fontMetrics().elidedText(name, Qt::ElideRight, left.width() - 43));
     } else {
-        painter.drawText(left.adjusted(8, 0, -4, 0), Qt::AlignVCenter, client.statusText());
+        painter.drawText(left.adjusted(8, 0, -4, 0), Qt::AlignVCenter, client->statusText());
     }
-    const auto shown = client.state == Client::Rejected    ? QString("Discord ended this session. Open Accounts in the View menu and sign in again.")
-                       : client.state == Client::Unreachable ? QString("Can't reach Discord. Trying again.")
+    const auto shown = client->state == Client::Rejected    ? QString("Discord ended this session. Open Accounts in the View menu and sign in again.")
+                       : client->state == Client::Unreachable ? QString("Can't reach Discord. Trying again.")
                        : text.isEmpty()                      ? typing
                                                              : text;
     painter.drawText(right, Qt::AlignVCenter, painter.fontMetrics().elidedText(shown, Qt::ElideRight, right.width()));
@@ -272,11 +278,11 @@ void StatusBar::paintEvent(QPaintEvent *)
 
 void StatusBar::mouseReleaseEvent(QMouseEvent *event)
 {
-    if (event->pos().x() < split && client.known)
+    if (event->pos().x() < split && client && client->known)
         emit clicked();
 }
 
-Window::Window(Client &client, const QStringList &places, int chosen, bool first) : client(client), desk(new Desk(client, this)), first(first)
+Window::Window(const QStringList &places, int chosen, bool first) : first(first)
 {
     all << this;
     setAttribute(Qt::WA_DeleteOnClose);
@@ -289,7 +295,7 @@ Window::Window(Client &client, const QStringList &places, int chosen, bool first
     split = new QSplitter;
     split->setHandleWidth(1);
     split->setChildrenCollapsible(false);
-    sidebar = new Sidebar(client);
+    sidebar = new Sidebar;
     sidebar->setMinimumWidth(90);
     split->addWidget(sidebar);
     auto *right = new QWidget;
@@ -305,7 +311,7 @@ Window::Window(Client &client, const QStringList &places, int chosen, bool first
     split->addWidget(right);
     split->setStretchFactor(1, 1);
     column->addWidget(split, 1);
-    status = new StatusBar(client);
+    status = new StatusBar;
     column->addWidget(status);
     setCentralWidget(whole);
     split->setSizes({Prefs::get().sidebarWidth - 1, 1100});
@@ -313,42 +319,35 @@ Window::Window(Client &client, const QStringList &places, int chosen, bool first
     sidebarLater.setSingleShot(true);
     sidebarLater.setInterval(40);
     connect(&sidebarLater, &QTimer::timeout, this, [this] {
-        sidebar->alerts = NotificationsPage::count(this->client);
+        sidebar->alerts = NotificationsPage::count();
         sidebar->rebuild();
+        fit();
         strip->update();
     });
-    const auto later = [this] { sidebarLater.start(); };
-    connect(&client, &Client::ready, this, later);
-    connect(&client, &Client::listsChanged, this, later);
-    connect(&client, &Client::unreadChanged, this, later);
-    connect(&client, &Client::presenceChanged, this, later);
-    connect(&client, &Client::relationsChanged, this, later);
-    connect(&Prefs::get(), &Prefs::bookmarksChanged, this, later);
-    connect(&client, &Client::stateChanged, this, [this] {
-        status->update();
-        menus();
-    });
-    connect(&client, &Client::ready, this, [this] {
-        status->update();
-        nav->renew();
-        refresh();
-    });
-    connect(&client, &Client::presenceChanged, status, qOverload<>(&QWidget::update));
-    connect(&client, &Client::notice, status, &StatusBar::say);
+    who = Accounts::get().all.first();
+    status->client = who;
+    for (auto *client : std::as_const(Accounts::get().all))
+        attach(client);
+    connect(&Accounts::get(), &Accounts::added, this, &Window::attach);
+    connect(&Accounts::get(), &Accounts::removed, this, &Window::detach);
+    connect(&Accounts::get(), &Accounts::renamed, this, [this] { refresh(); });
+    connect(&Prefs::get(), &Prefs::bookmarksChanged, this, [this] { sidebarLater.start(); });
     connect(&Prefs::get(), &Prefs::changed, this, &Window::applyPrefs);
-    connect(status, &StatusBar::clicked, this, [this] { desk->statusMenu(status->mapToGlobal(QPoint(0, 0))); });
+    connect(status, &StatusBar::clicked, this, [this] { deskOf(who)->statusMenu(status->mapToGlobal(QPoint(0, 0))); });
 
     connect(split, &QSplitter::splitterMoved, this, [this] {
         Prefs::get().sidebarWidth = split->sizes().value(0) + 1;
+        Prefs::get().sidebarFits = false;
         status->split = Prefs::get().sidebarWidth;
         status->update();
         Prefs::get().later();
     });
     connect(sidebar, &Sidebar::opened, this, &Window::open);
-    connect(sidebar, &Sidebar::menuWanted, this, [this](int kind, Id id, int folder, const QPoint &at) {
+    connect(sidebar, &Sidebar::menuWanted, this, [this](Client *client, int kind, Id id, int folder, const QPoint &at) {
+        auto *desk = deskOf(client ? client : who);
         switch (kind) {
         case Sidebar::Bookmarks: desk->sectionMenu(true, at); break;
-        case Sidebar::Discord: desk->sectionMenu(false, at); break;
+        case Sidebar::Person: desk->sectionMenu(false, at); break;
         case Sidebar::FolderRow: desk->folderMenu(folder, at); break;
         case Sidebar::Directs: desk->directsMenu(at); break;
         case Sidebar::Server: desk->serverMenu(id, at); break;
@@ -356,12 +355,6 @@ Window::Window(Client &client, const QStringList &places, int chosen, bool first
         case Sidebar::ChannelRow: desk->channelMenu(id, folder, at); break;
         default: break;
         }
-    });
-    connect(desk, &Desk::openWanted, this, &Window::open);
-    connect(desk, &Desk::jumpWanted, this, [this](Id channel, Id message) {
-        open(QString("channel:%1").arg(channel), false);
-        if (auto *target = qobject_cast<ChannelPage *>(page()))
-            target->jump(message);
     });
     connect(strip, &TabStrip::chosen, this, &Window::select);
     connect(strip, &TabStrip::closed, this, &Window::closeTab);
@@ -389,6 +382,79 @@ Window::Window(Client &client, const QStringList &places, int chosen, bool first
         restoreGeometry(Prefs::get().geometry);
 }
 
+void Window::attach(Client *client)
+{
+    const auto later = [this] { sidebarLater.start(); };
+    connect(client, &Client::listsChanged, this, later);
+    connect(client, &Client::unreadChanged, this, later);
+    connect(client, &Client::presenceChanged, this, later);
+    connect(client, &Client::relationsChanged, this, later);
+    connect(client, &Client::stateChanged, this, [this] {
+        status->update();
+        menus();
+        sidebarLater.start();
+    });
+    connect(client, &Client::ready, this, [this] {
+        status->update();
+        nav->renew();
+        refresh();
+    });
+    connect(client, &Client::presenceChanged, status, qOverload<>(&QWidget::update));
+    connect(client, &Client::notice, status, &StatusBar::say);
+    sidebarLater.start();
+}
+
+void Window::detach(Client *client)
+{
+    client->disconnect(this);
+    client->disconnect(status);
+    const auto owned = [client](const QString &place) { return Accounts::owns(client, place); };
+    if (who == client)
+        who = Accounts::get().all.first();
+    for (int n = int(tabs.size()) - 1; n >= 0; --n) {
+        tabs[n].back.removeIf(owned);
+        tabs[n].forward.removeIf(owned);
+        if (&tabs[n].page->client != client)
+            continue;
+        if (tabs[n].page->shared())
+            put(tabs[n], tabs[n].page->place);
+        else
+            closeTab(n);
+    }
+    gone.removeIf(owned);
+    if (auto *desk = desks.take(client))
+        desk->disconnect(this);
+    select(qBound(0, strip->current, int(tabs.size()) - 1));
+}
+
+Desk *Window::deskOf(Client *client)
+{
+    auto *&desk = desks[client];
+    if (!desk) {
+        desk = new Desk(*client, this);
+        connect(desk, &Desk::openWanted, this, [this, client](const QString &place, bool newTab) { open(Accounts::full(client, place), newTab); });
+        connect(desk, &Desk::jumpWanted, this, [this, client](Id channel, Id message) {
+            open(Accounts::full(client, QString("channel:%1").arg(channel)), false);
+            if (auto *target = qobject_cast<ChannelPage *>(page()))
+                target->jump(message);
+        });
+    }
+    return desk;
+}
+
+void Window::fit()
+{
+    if (!Prefs::get().sidebarFits || !split->width())
+        return;
+    const int width = qBound(181, sidebar->wanted(), qMin(340, qMax(181, split->width() * 2 / 5)));
+    if (width == split->sizes().value(0))
+        return;
+    split->setSizes({width, split->width() - width - split->handleWidth()});
+    Prefs::get().sidebarWidth = split->sizes().value(0) + 1;
+    status->split = Prefs::get().sidebarWidth;
+    status->update();
+}
+
 Page *Window::page() const
 {
     return tabs.value(strip->current).page;
@@ -396,7 +462,7 @@ Page *Window::page() const
 
 Page *Window::make(const QString &place)
 {
-    auto *made = makePage(*desk, place);
+    auto *made = makePage(*deskOf(&Accounts::get().at(place)), Accounts::bare(place));
     stack->addWidget(made);
     connect(made, &Page::changed, this, [this, made] {
         strip->update();
@@ -406,8 +472,10 @@ Page *Window::make(const QString &place)
             status->update();
         }
     });
-    if (auto *list = qobject_cast<NotificationsPage *>(made))
+    if (auto *list = qobject_cast<NotificationsPage *>(made)) {
         connect(list, &NotificationsPage::dismissed, this, [this] { sidebarLater.start(); });
+        connect(list, &NotificationsPage::chosen, this, [this](const QString &place) { open(place, false); });
+    }
     return made;
 }
 
@@ -502,12 +570,15 @@ void Window::step(bool back)
 void Window::refresh()
 {
     const auto &tab = tabs[strip->current];
+    if (!tab.page->shared())
+        who = &tab.page->client;
+    status->client = who;
     sidebar->setCurrent(tab.page->place);
     nav->show(tab.page, !tab.back.isEmpty(), !tab.forward.isEmpty());
     status->typing = tab.page->status();
     status->update();
     strip->update();
-    setWindowTitle(tab.page->title() + " - Pullcord");
+    setWindowTitle(tab.page->title() + (Accounts::get().several() && !tab.page->shared() ? " - " + Accounts::name(who) : QString()) + " - Pullcord");
     if (Prefs::get().tabIcons && !tab.page->symbol().isEmpty())
         setWindowIcon(icon(tab.page->symbol()));
     else
@@ -524,7 +595,7 @@ void Window::menus()
     view->addAction("New Tab", QKeySequence("Ctrl+T"), this, [this] { addTab(""); });
     view->addAction("Close Tab", QKeySequence("Ctrl+W"), this, [this] { closeTab(strip->current); });
     view->addAction("Reopen Tab", QKeySequence("Ctrl+Shift+T"), this, &Window::reopen)->setEnabled(!gone.isEmpty());
-    view->addAction("New Window", QKeySequence("Ctrl+N"), this, [this] { (new Window(client, {page()->place}, 0, false))->show(); });
+    view->addAction("New Window", QKeySequence("Ctrl+N"), this, [this] { (new Window({page()->place}, 0, false))->show(); });
     view->addSeparator();
     view->addAction("Previous Tab", QKeySequence("Ctrl+Shift+Tab"), this, [this] { select((strip->current + int(tabs.size()) - 1) % int(tabs.size())); });
     view->addAction("Next Tab", QKeySequence("Ctrl+Tab"), this, [this] { select((strip->current + 1) % int(tabs.size())); });
@@ -534,10 +605,10 @@ void Window::menus()
     view->addSeparator();
     view->addAction("Accounts", QKeySequence("Ctrl+Shift+Y"), this, [this] { open("accounts", false); });
     view->addAction("Notifications", QKeySequence("Ctrl+D"), this, [this] { open("notifications", false); });
-    view->addAction("Bookmarks", desk, &Desk::manageBookmarks);
+    view->addAction("Bookmarks", deskOf(who), &Desk::manageBookmarks);
     view->addAction("Event Log", QKeySequence("Ctrl+L"), this, [this] { open("log", false); });
     view->addAction("Preferences...", this, [this] {
-        auto *dialog = new Preferences(client, this);
+        auto *dialog = new Preferences(this);
         connect(dialog, &Preferences::testWanted, this, [this] { notify("Test Notification", "Notifications work.", "notifications"); });
         dialog->show();
     });
@@ -555,10 +626,8 @@ void Window::menus()
     };
     flag("Show Sidebar", &Prefs::sidebar, QKeySequence("Alt+0"));
     flag("Show Status Bar", &Prefs::statusBar);
-    if (page()->discord()) {
-        auto *discord = bar->addMenu("Discord");
-        desk->fillDiscord(discord);
-    }
+    if (page()->discord())
+        deskOf(who)->fillDiscord(bar->addMenu(Accounts::name(who).replace('&', "&&")));
     if (!page()->menuName().isEmpty()) {
         auto *own = bar->addMenu(page()->menuName());
         page()->fillMenu(own);
@@ -571,23 +640,40 @@ void Window::menus()
     }
     auto *tools = bar->addMenu("&Tools");
     tools->addAction("Mark All As Read", this, [this] {
-        QList<Id> every = client.store.directMessages();
-        for (Id guild : client.store.orderedGuilds())
-            every << client.store.textChannels(guild);
-        client.readMany(every);
+        for (auto *client : std::as_const(Accounts::get().all)) {
+            auto every = client->store.directMessages();
+            for (Id guild : client->store.orderedGuilds())
+                every << client->store.textChannels(guild);
+            client->readMany(every);
+        }
     });
     auto *help = bar->addMenu("&Help");
     help->addAction("About Qt", qApp, &QApplication::aboutQt);
     help->addAction("About Pullcord", this, [this] {
         QMessageBox::about(this, "About Pullcord", "<b>Pullcord " PULLCORD_VERSION "</b><p>A Discord client in the style of Ripcord.</p><p>Uses Qt, the Phantom style by Andrew Richards, Font Awesome icons and Twemoji graphics.</p><p>Not affiliated with Discord or with the makers of Ripcord.</p>");
     });
+#ifdef Q_OS_LINUX
+    if (const auto image = qEnvironmentVariable("APPIMAGE"); !image.isEmpty())
+        help->addAction("Add to Applications Menu", this, [this, image] {
+            const auto share = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+            QDir().mkpath(share + "/applications");
+            QDir().mkpath(share + "/icons/hicolor/256x256/apps");
+            auto path = image;
+            path.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`").replace('%', "%%");
+            QSaveFile entry(share + "/applications/pullcord.desktop");
+            const auto text = "[Desktop Entry]\nType=Application\nName=Pullcord\nComment=Discord client in the style of Ripcord\nExec=\"" + path + "\"\nIcon=pullcord\nTerminal=false\nCategories=Network;InstantMessaging;\nStartupWMClass=pullcord\n";
+            const bool good = QPixmap(":/icon.png").scaled(256, 256, Qt::KeepAspectRatio, Qt::SmoothTransformation).save(share + "/icons/hicolor/256x256/apps/pullcord.png")
+                && entry.open(QIODevice::WriteOnly) && entry.write(text.toUtf8()) > 0 && entry.commit();
+            status->say(good ? "Added to your applications menu. Restart Pullcord to see its icon." : "Couldn't add Pullcord to your applications menu.");
+        });
+#endif
     help->addSeparator();
     help->addAction("Version " PULLCORD_VERSION)->setEnabled(false);
 }
 
 void Window::jumpBox()
 {
-    auto *box = new JumpBox(client, this);
+    auto *box = new JumpBox(this);
     connect(box, &JumpBox::chosen, this, &Window::open);
     const auto corner = stack->mapToGlobal(QPoint(0, stack->height() - box->height()));
     box->move(corner);
@@ -602,7 +688,7 @@ void Window::tabMenu(int index, const QPoint &at)
     const auto place = tabs.value(index).page ? tabs[index].page->place : QString();
     menu->addAction("Duplicate Tab", this, [this, index, place] { addTab(place, index + 1); })->setEnabled(index >= 0);
     menu->addAction("Move to New Window", this, [this, index, place] {
-        (new Window(client, {place}, 0, false))->show();
+        (new Window({place}, 0, false))->show();
         closeTab(index);
     })->setEnabled(index >= 0 && tabs.size() > 1);
     menu->addSeparator();
@@ -650,10 +736,10 @@ void Window::remember()
     p.later();
 }
 
-bool Window::showing(Id channel) const
+bool Window::showing(const Client *client, Id channel) const
 {
     const auto *shown = qobject_cast<ChannelPage *>(page());
-    return shown && shown->channel == channel && shown->reading();
+    return shown && &shown->client == client && shown->channel == channel && shown->reading();
 }
 
 void Window::changeEvent(QEvent *event)
@@ -661,7 +747,7 @@ void Window::changeEvent(QEvent *event)
     QMainWindow::changeEvent(event);
     if (event->type() == QEvent::ActivationChange && isActiveWindow())
         if (auto *shown = qobject_cast<ChannelPage *>(page()); shown && shown->reading())
-            client.read(shown->channel);
+            shown->client.read(shown->channel);
 }
 
 void Window::mouseReleaseEvent(QMouseEvent *event)
@@ -718,40 +804,14 @@ qint64 idleMillis()
 #endif
 }
 
-Alerts::Alerts(Client &client) : QObject(qApp), client(client)
+Alerts::Alerts() : QObject(qApp)
 {
-    connect(&client, &Client::messageAdded, this, [this](const Message &message, bool loud) {
-        const auto &p = Prefs::get();
-        const auto &store = this->client.store;
-        if (!loud || p.ignored.contains(message.author.id) || store.status(store.me.id) == "dnd")
-            return;
-        const auto place = store.channels.value(message.channel);
-        const auto who = store.name(place.guild, message.author.id);
-        const auto where = place.isDm() && place.type == 1 ? who : who + " in " + store.title(place.id);
-        auto text = plainText(store, place.guild, message.content);
-        if (text.isEmpty())
-            text = message.attachments.isEmpty() ? "Sent a message" : "Sent a file";
-        if (store.mentionsMe(message) && place.guild) {
-            NotificationsPage::entries.prepend({where + ": " + text, "Open " + store.title(place.id), QString("channel:%1").arg(place.id), message.id, false});
-            if (NotificationsPage::entries.size() > 50)
-                NotificationsPage::entries.removeLast();
-            for (auto *list : QApplication::allWidgets())
-                if (auto *page = qobject_cast<NotificationsPage *>(list))
-                    page->rebuild();
-            emit this->client.unreadChanged();
-        }
-        show(where, text, QString("channel:%1").arg(place.id));
-    });
-    connect(&client, &Client::relationsChanged, this, [this](Id added) {
-        if (!added || !Prefs::get().friendAlerts)
-            return;
-        NotificationsPage::hideFriends = false;
-        show("Friend request", this->client.store.name(0, added) + " wants to be your friend", "friends");
-    });
-    connect(&client, &Client::stateChanged, this, [this] {
-        const auto &p = Prefs::get();
-        if (this->client.state == Client::Online && !p.presence.isEmpty() && p.presence != this->client.store.status(this->client.store.me.id))
-            this->client.presence(p.presence, false);
+    for (auto *client : std::as_const(Accounts::get().all))
+        attach(client);
+    connect(&Accounts::get(), &Accounts::added, this, &Alerts::attach);
+    connect(&Accounts::get(), &Accounts::removed, this, [this](Client *client) {
+        client->disconnect(this);
+        NotificationsPage::entries.removeIf([](const NotificationsPage::Entry &entry) { return !Accounts::get().of(entry.place); });
     });
     connect(&Prefs::get(), &Prefs::changed, this, &Alerts::setup);
     still.start();
@@ -759,6 +819,46 @@ Alerts::Alerts(Client &client) : QObject(qApp), client(client)
     connect(&watch, &QTimer::timeout, this, &Alerts::active);
     watch.start();
     setup();
+}
+
+void Alerts::attach(Client *client)
+{
+    connect(client, &Client::messageAdded, this, [this, client](const Message &message, bool loud) {
+        const auto &p = Prefs::get();
+        const auto &store = client->store;
+        if (!loud || p.ignored.contains(message.author.id) || store.status(store.me.id) == "dnd")
+            return;
+        const auto place = store.channels.value(message.channel);
+        const auto who = store.name(place.guild, message.author.id);
+        const auto to = Accounts::get().several() ? " (" + Accounts::name(client) + ")" : QString();
+        const auto where = (place.isDm() && place.type == 1 ? who : who + " in " + store.title(place.id)) + to;
+        const auto said = !message.system.isEmpty() ? message.system : message.content.isEmpty() ? Part::words(message.parts) : message.content;
+        auto text = plainText(store, place.guild, said);
+        if (text.isEmpty())
+            text = message.attachments.isEmpty() ? "Sent a message" : "Sent a file";
+        const auto target = Accounts::full(client, QString("channel:%1").arg(place.id));
+        if (store.mentionsMe(message) && place.guild) {
+            NotificationsPage::entries.prepend({where + ": " + text, "Open " + store.title(place.id), target, message.id, nullptr});
+            if (NotificationsPage::entries.size() > 50)
+                NotificationsPage::entries.removeLast();
+            for (auto *list : QApplication::allWidgets())
+                if (auto *page = qobject_cast<NotificationsPage *>(list))
+                    page->rebuild();
+            emit client->unreadChanged();
+        }
+        show(where, text, target);
+    });
+    connect(client, &Client::relationsChanged, this, [this, client](Id added) {
+        if (!added || !Prefs::get().friendAlerts)
+            return;
+        NotificationsPage::hidden.remove(client);
+        show("Friend request", client->store.name(0, added) + " wants to be your friend", Accounts::full(client, "friends"));
+    });
+    connect(client, &Client::stateChanged, this, [client] {
+        const auto wanted = Prefs::get().account(client->key).presence;
+        if (client->state == Client::Online && !wanted.isEmpty() && wanted != client->store.status(client->store.me.id))
+            client->presence(wanted, false);
+    });
 }
 
 void Alerts::active()
@@ -770,11 +870,13 @@ void Alerts::active()
     }
     const qint64 system = idleMillis(), quiet = system >= 0 ? system : still.elapsed();
     const bool idle = p.autoIdle && quiet > p.idleMinutes * 60000ll;
-    const auto usual = p.presence.isEmpty() ? QString("online") : p.presence;
-    if (idle == away || usual != "online" || client.state != Client::Online)
-        return;
-    away = idle;
-    client.presence(away ? "idle" : "online", away);
+    for (auto *client : std::as_const(Accounts::get().all)) {
+        const auto chosen = Prefs::get().account(client->key).presence;
+        if (idle == client->resting || (!chosen.isEmpty() && chosen != "online") || client->state != Client::Online)
+            continue;
+        client->resting = idle;
+        client->presence(idle ? "idle" : "online", idle);
+    }
 }
 
 void Alerts::setup()

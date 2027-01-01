@@ -9,6 +9,7 @@
 #include <QTreeWidget>
 #include <QWidget>
 
+#include "accounts.h"
 #include "chat.h"
 #include "desk.h"
 #include "prefs.h"
@@ -17,10 +18,11 @@ class Page : public QWidget {
     Q_OBJECT
 
 public:
-    Page(Desk &desk, QString place) : desk(desk), client(desk.client), place(std::move(place)) {}
+    Page(Desk &desk, const QString &place) : desk(desk), client(desk.client), place(Accounts::full(&desk.client, place)) {}
     Desk &desk;
     Client &client;
     const QString place;
+    bool shared() const { return Accounts::shared(place); }
     virtual QString title() const { return "New Tab"; }
     virtual QString topic() const { return {}; }
     virtual QString symbol() const { return {}; }
@@ -59,7 +61,10 @@ protected:
 private:
     void update();
     void remove();
-    bool open = true, chosen = true;
+    QList<Client *> people() const;
+    Client *picked() const;
+    bool open = true;
+    QPointer<Client> chosen;
     QWidget *panel;
     QLabel *labels[4];
     QCheckBox *automatic;
@@ -74,22 +79,23 @@ public:
     struct Entry {
         QString text, button, place;
         Id message = 0;
-        bool friends = false;
+        Client *friends = nullptr;
     };
     static QList<Entry> entries;
-    static int count(const Client &client);
+    static int count();
     explicit NotificationsPage(Desk &desk);
     QString title() const override { return "Notifications"; }
     QString symbol() const override { return "bell"; }
     QString menuName() const override { return "Notification"; }
-    int badge() const override { return count(client); }
+    int badge() const override { return count(); }
     void fillMenu(QMenu *menu) override;
     void addTools(QWidget *bar) override;
     void rebuild();
-    static bool hideFriends;
+    static QSet<const Client *> hidden;
 
 signals:
     void dismissed();
+    void chosen(const QString &place);
 
 private:
     void clear();
